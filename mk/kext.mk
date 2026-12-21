@@ -19,7 +19,8 @@ $(error Missing or empty VERSION file in $(CURDIR))
 endif
 BUILD_VERSION ?= $(VERSION)
 BUILD_TAG ?= local
-ARCHIVE_STEM := $(PRODUCT)-$(BUILD_VERSION)
+ARCHIVE_TAG ?=
+ARCHIVE_STEM := $(PRODUCT)-$(BUILD_VERSION)$(if $(ARCHIVE_TAG),-$(ARCHIVE_TAG),)
 
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
@@ -192,6 +193,7 @@ verify:
 		--product "$(PRODUCT)" \
 		--bundle-id "$(BUNDLE_ID)" \
 		--version "$(BUILD_VERSION)" \
+		--archive-tag "$(ARCHIVE_TAG)" \
 		--build-tag "$(BUILD_TAG)"
 
 clean:

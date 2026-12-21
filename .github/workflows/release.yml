@@ -3,17 +3,23 @@ name: Release Kext
 on:
   push:
     tags:
-      - "*-v*"
+      - "*-v[0-9]*.[0-9]*.[0-9]*"
+      - "!*-v*-*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (e.g. KeplerFixup-v0.1.0)"
+        description: "Stable per-kext release tag (e.g. KeplerFixup-v0.1.0)"
         required: true
         type: string
-      prerelease:
-        description: "Mark GitHub Release as a prerelease"
+      min_verified:
+        description: "Minimum verified hardware PASS reports required (1-10)"
         required: false
-        default: true
+        default: "1"
+        type: string
+      skip_gate:
+        description: "Skip hardware test-cycle readiness gate (emergency override)"
+        required: false
+        default: false
         type: boolean
 
 permissions: {}
@@ -24,26 +30,29 @@ concurrency:
 
 jobs:
   release:
-    name: Build, Verify, Attest & Publish Kext Release
+    name: Gate, Build, Verify, Attest & Publish Kext Release
     runs-on: macos-15
     timeout-minutes: 20
     permissions:
       contents: write
       id-token: write
       attestations: write
+      issues: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
-      - name: Parse and validate per-kext release tag
+      - name: Parse and validate stable per-kext release tag
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_MIN_VERIFIED: ${{ inputs.min_verified }}
+          INPUT_SKIP_GATE: ${{ inputs.skip_gate }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "push" ]; then
@@ -52,14 +61,19 @@ jobs:
             TAG="$INPUT_TAG"
           fi
 
-          if ! [[ "$TAG" =~ ^([A-Za-z0-9_]+)-v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Tag '$TAG' must match <KextName>-vX.Y.Z or <KextName>-vX.Y.Z-prerelease."
+          if ! [[ "$TAG" =~ ^([A-Za-z0-9_]+)-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::Stable release tag '$TAG' must match <KextName>-vX.Y.Z (use test-cycle.yml for -rc/-test prereleases)."
             exit 1
           fi
 
           KEXT="${BASH_REMATCH[1]}"
           TAG_VER="${BASH_REMATCH[2]}"
-          SUFFIX="${BASH_REMATCH[3]}"
+
+          MIN_VERIFIED="${INPUT_MIN_VERIFIED:-1}"
+          if ! [[ "$MIN_VERIFIED" =~ ^[0-9]+$ ]] || [ "$MIN_VERIFIED" -lt 1 ] || [ "$MIN_VERIFIED" -gt 10 ]; then
+            echo "::error::min_verified must be an integer between 1 and 10."
+            exit 1
+          fi
 
           if [ ! -f "kexts/$KEXT/Makefile" ] || [ ! -f "kexts/$KEXT/VERSION" ]; then
             echo "::error::Unknown kext '$KEXT' (expected kexts/$KEXT/Makefile and VERSION)."
@@ -72,21 +86,43 @@ jobs:
             exit 1
           fi
 
-          PRERELEASE="false"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ "$INPUT_PRERELEASE" = "true" ]; then
-              PRERELEASE="true"
-            fi
-          elif [ -n "$SUFFIX" ] || [[ "$TAG_VER" == 0.* ]]; then
-            PRERELEASE="true"
+          SKIP_GATE="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_SKIP_GATE" = "true" ]; then
+            SKIP_GATE="true"
           fi
 
           {
             echo "tag=$TAG"
             echo "kext=$KEXT"
             echo "version=$TAG_VER"
-            echo "prerelease=$PRERELEASE"
+            echo "min_verified=$MIN_VERIFIED"
+            echo "skip_gate=$SKIP_GATE"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Check per-kext hardware test-cycle readiness gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_FULL: ${{ github.repository }}
+          KEXT: ${{ steps.meta.outputs.kext }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          MIN_VERIFIED: ${{ steps.meta.outputs.min_verified }}
+          SKIP_GATE: ${{ steps.meta.outputs.skip_gate }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/${REPO_FULL}/issues?labels=hardware-test-report&state=all&per_page=100" \
+            | jq 'add // [] | map(select(has("pull_request") | not))' > "$RUNNER_TEMP/reports.json"
+
+          GATE_ARGS=(
+            --kext "$KEXT"
+            --version "$RELEASE_VERSION"
+            --min-verified "$MIN_VERIFIED"
+            --reports-json "$RUNNER_TEMP/reports.json"
+            --summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [ "$SKIP_GATE" = "true" ]; then
+            GATE_ARGS+=(--skip)
+          fi
+          python3 scripts/test_cycle.py check-gate "${GATE_ARGS[@]}"
 
       - name: Fetch pinned MacKernelSDK and Lilu
         run: make deps
@@ -100,6 +136,7 @@ jobs:
           make clean
           make KEXTS="$KEXT" test
           make KEXTS="$KEXT" analyze
+          python3 -W error -m unittest discover -s tests -v
           make KEXTS="$KEXT" BUILD_TAG="$RELEASE_TAG" all
           make KEXTS="$KEXT" BUILD_TAG="$RELEASE_TAG" verify
 
@@ -115,10 +152,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
+          REPO_FULL: ${{ github.repository }}
           KEXT: ${{ steps.meta.outputs.kext }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -134,10 +171,14 @@ jobs:
             fi
           done
 
-          ARGS=(--title "$RELEASE_TAG" --generate-notes)
-          if [ "$IS_PRERELEASE" = "true" ]; then
-            ARGS+=(--prerelease)
-          fi
+          python3 scripts/test_cycle.py render-notes \
+            --tag "$RELEASE_TAG" \
+            --repo "$REPO_FULL" \
+            --repo-root "." \
+            --checksums "$CHECKSUMS" \
+            --out "$RUNNER_TEMP/release-notes.md"
+
+          ARGS=(--title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md")
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             ARGS+=(--target "$TARGET_SHA")
           fi

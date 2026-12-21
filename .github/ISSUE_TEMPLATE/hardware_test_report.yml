@@ -1,0 +1,60 @@
+name: Hardware Test Report
+description: Report real-hardware testing results for an RC or release kext build
+title: "[Test Report] "
+labels: ["hardware-test-report"]
+body:
+  - type: input
+    id: kext
+    attributes:
+      label: Kext
+      description: Exact kext name from kexts/ (e.g. KeplerFixup)
+      placeholder: KeplerFixup
+    validations:
+      required: true
+
+  - type: input
+    id: tag
+    attributes:
+      label: Release or RC Tag
+      description: Exact GitHub release tag tested (e.g. KeplerFixup-v0.1.0-rc.1)
+      placeholder: KeplerFixup-v0.1.0-rc.1
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Mac Model and GPU
+      description: SMBIOS model and active GPU(s)
+      placeholder: MacBookPro11,3 (Intel Iris Pro + NVIDIA GT 750M Kepler)
+    validations:
+      required: true
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS Version and Build
+      description: Output of sw_vers
+      placeholder: 15.8.4 (24H326)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      description: Overall outcome on real hardware
+      options:
+        - PASS
+        - PARTIAL
+        - FAIL
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Verification Logs and Notes
+      description: Paste relevant log show snippets, boot-args used, and any regressions or observations
+    validations:
+      required: true

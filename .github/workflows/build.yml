@@ -32,10 +32,11 @@ jobs:
           make test
           make analyze
 
-      - name: Run kext verifier self-test and plist validation
+      - name: Run kext verifier self-test, unit tests, and plist validation
         run: |
           set -euo pipefail
           python3 scripts/verify_kext.py --self-test
+          python3 -W error -m unittest discover -s tests -v
           python3 - <<'EOF'
           import plistlib, re
           from pathlib import Path
@@ -72,6 +73,7 @@ jobs:
           make clean
           make test
           make analyze
+          python3 -W error -m unittest discover -s tests -v
           make BUILD_TAG="$BUILD_TAG" all
           make BUILD_TAG="$BUILD_TAG" verify
 

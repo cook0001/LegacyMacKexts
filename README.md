@@ -41,7 +41,12 @@ make KEXTS=KeplerFixup all verify
 
 ## Releases
 
-Each kext is tagged independently using `<KextName>-vX.Y.Z` (for example, `KeplerFixup-v0.1.0`). Pushing a matching tag runs the macOS release workflow, verifies the Release and Debug bundles, attests build provenance, and publishes both archives alongside `SHA256SUMS.txt`.
+Each kext is versioned, tested, and released independently using per-kext tags:
+
+- **RC / Test Builds (`<KextName>-vX.Y.Z-rc.N`):** Trigger `test-cycle.yml`, package `<KextName>-X.Y.Z-rc.N-{Release,Debug}.zip` (keeping `CFBundleVersion` at `X.Y.Z` inside `Info.plist`), attest provenance, publish a GitHub Pre-release with kext-scoped notes, and open/update a per-kext `Test Cycle: <Tag>` tracking issue.
+- **Stable Releases (`<KextName>-vX.Y.Z`):** Trigger `release.yml`, verify the per-kext hardware test-cycle gate (at least one `verified-report` `PASS` and zero verified `FAIL`s, with an emergency `skip_gate` override on manual dispatch), build and attest `<KextName>-X.Y.Z-{Release,Debug}.zip`, and publish the stable release with kext-scoped notes.
+
+Because GitHub Releases only assigns a single `Latest` badge per repository, downstream tools should resolve a specific kext by its `<KextName>-v*` tag prefix rather than `/releases/latest`.
 
 ## License
 

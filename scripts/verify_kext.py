@@ -42,6 +42,7 @@ REQUIRED_KPI_LIBS = {
     "com.apple.kpi.unsupported",
 }
 KEXT_VERSION_RE = re.compile(r"^\d{1,5}\.\d{1,5}\.\d{1,5}$")
+ARCHIVE_TAG_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.-]{0,31}$")
 BSD3_MARKERS = (
     "Redistribution and use in source and binary forms",
     "Redistributions of source code must retain the above copyright notice",
@@ -339,19 +340,19 @@ def run_self_test() -> int:
         raw_plist = plistlib.dumps(plist_obj)
         raw_bin = make_macho()
         for variant in ("Release", "Debug"):
-            zp = tmp_dir / f"KeplerFixup-0.1.0-{variant}.zip"
+            zp = tmp_dir / f"KeplerFixup-0.1.0-rc.1-{variant}.zip"
             with zipfile.ZipFile(zp, "w") as zf:
                 zf.writestr("KeplerFixup.kext/Contents/Info.plist", raw_plist)
                 zf.writestr("KeplerFixup.kext/Contents/MacOS/KeplerFixup", raw_bin)
                 zf.writestr("LICENSE", license_text)
         sums = []
         for variant in ("Release", "Debug"):
-            fn = f"KeplerFixup-0.1.0-{variant}.zip"
+            fn = f"KeplerFixup-0.1.0-rc.1-{variant}.zip"
             sums.append(f"{hashlib.sha256((tmp_dir / fn).read_bytes()).hexdigest()}  {fn}\n")
         (tmp_dir / "SHA256SUMS.txt").write_text("".join(sums), encoding="utf-8")
         for variant in ("Release", "Debug"):
-            verify_zip(tmp_dir / f"KeplerFixup-0.1.0-{variant}.zip", "KeplerFixup", "org.legacymackexts.KeplerFixup", "0.1.0", "selftest")
-        verify_checksums(tmp_dir, ["KeplerFixup-0.1.0-Release.zip", "KeplerFixup-0.1.0-Debug.zip"])
+            verify_zip(tmp_dir / f"KeplerFixup-0.1.0-rc.1-{variant}.zip", "KeplerFixup", "org.legacymackexts.KeplerFixup", "0.1.0", "selftest")
+        verify_checksums(tmp_dir, ["KeplerFixup-0.1.0-rc.1-Release.zip", "KeplerFixup-0.1.0-rc.1-Debug.zip"])
 
     print("verify_kext.py self-test passed.")
     return 0
@@ -365,6 +366,7 @@ def main() -> int:
     parser.add_argument("--product")
     parser.add_argument("--bundle-id")
     parser.add_argument("--version")
+    parser.add_argument("--archive-tag", default="")
     parser.add_argument("--build-tag", default=None)
     args = parser.parse_args()
 
@@ -378,12 +380,17 @@ def main() -> int:
     if not KEXT_VERSION_RE.match(args.version):
         raise ValueError(f"Invalid kext version format: {args.version!r}")
 
+    archive_tag = (args.archive_tag or "").strip()
+    if archive_tag and not ARCHIVE_TAG_RE.match(archive_tag):
+        raise ValueError(f"Invalid archive tag format: {archive_tag!r}")
+
     version_file = (args.kext_dir / "VERSION").read_text(encoding="utf-8").strip()
     if version_file != args.version:
         raise ValueError(f"{args.kext_dir / 'VERSION'} ({version_file}) != --version ({args.version})")
 
-    release_name = f"{args.product}-{args.version}-Release.zip"
-    debug_name = f"{args.product}-{args.version}-Debug.zip"
+    stem = f"{args.product}-{args.version}" + (f"-{archive_tag}" if archive_tag else "")
+    release_name = f"{stem}-Release.zip"
+    debug_name = f"{stem}-Debug.zip"
 
     rel_plist = verify_zip(args.build_dir / release_name, args.product, args.bundle_id, args.version, args.build_tag)
     dbg_plist = verify_zip(args.build_dir / debug_name, args.product, args.bundle_id, args.version, args.build_tag)
@@ -391,7 +398,7 @@ def main() -> int:
         raise ValueError("Release and Debug Info.plist contents differ")
 
     verify_checksums(args.build_dir, [release_name, debug_name])
-    print(f"Verified {args.product} {args.version} (Release + Debug + SHA256SUMS).")
+    print(f"Verified {stem} (CFBundleVersion {args.version}, Release + Debug + SHA256SUMS).")
     return 0
 
 
