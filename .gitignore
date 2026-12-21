@@ -1,0 +1,10 @@
+build/
+third_party/
+*.plist.bak
+*.o
+*.d
+*.a
+*.zip
+.DS_Store
+__pycache__/
+*.pyc
