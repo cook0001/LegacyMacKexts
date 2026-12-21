@@ -13,7 +13,10 @@ MACKERNELSDK ?= $(REPO_ROOT)/third_party/MacKernelSDK
 LILU_KEXT ?= $(REPO_ROOT)/third_party/Lilu.kext
 LILU_RES := $(LILU_KEXT)/Contents/Resources
 
-VERSION := $(strip $(file < $(CURDIR)/VERSION))
+VERSION := $(strip $(shell cat "$(CURDIR)/VERSION"))
+ifeq ($(VERSION),)
+$(error Missing or empty VERSION file in $(CURDIR))
+endif
 BUILD_VERSION ?= $(VERSION)
 BUILD_TAG ?= local
 ARCHIVE_STEM := $(PRODUCT)-$(BUILD_VERSION)
