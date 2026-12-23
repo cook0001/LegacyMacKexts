@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Daniel Cook (cook0001). All Rights Reserved.
+
 """Per-kext RC test-cycle tracking, release note rendering, and readiness gating."""
 
 from __future__ import annotations
