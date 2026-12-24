@@ -1,0 +1,55 @@
+# AngleMetalFixup
+
+Standalone Lilu kernel extension, compiled userspace Metal compatibility library, and Mach-O driver linker for enabling ANGLE Metal in browsers on legacy `MTLGPUFamilyMac1` Intel and NVIDIA Kepler Macs running macOS 12 through macOS 26.
+
+## Architecture
+
+This project replaces in-memory `cs_validate_page` machine-code caves with three separated components sharing a single C11 policy module (`common/angle_policy.{h,c}`):
+
+1. `AngleMetalFixup.kext` (`kext/`): Lilu plugin that routes `_mac_iokit_check_get_property` to return `EPERM` when matched browser processes query `IOPlatformExpertDevice:model`, preventing ANGLE's pre-2016 SMBIOS blacklist from disabling Metal.
+2. `libAngleMetalCompat.dylib` (`compat/`): Compiled Objective-C/C userspace library linking only `libobjc.A.dylib` and `libSystem.B.dylib`. Installed at a sandbox-readable system path (`/System/Library/PrivateFrameworks/libAngleMetalCompat.dylib` by default) and loaded lazily via `LC_LOAD_WEAK_DYLIB` from target `MTLGPUFamilyMac1` Metal drivers.
+   - No-ops immediately outside matched browser renderer/GPU processes (`WindowServer`, `Safari` UI, `Google Chrome` main process, and system daemons are untouched).
+   - Sets default `ANGLE_FEATURE_OVERRIDES_DISABLED` and `ANGLE_FEATURE_OVERRIDES_ENABLED` with `overwrite = 0` so user environment overrides take precedence.
+   - Swizzles `-[_MTLDevice supportsFamily:]` per device instance so dual-GPU hosts never race or interfere with native `MTLGPUFamilyMac2` GPUs, and checks `dladdr(__builtin_return_address(0))` so only ANGLE/WebCore/Chromium/QtWebEngine caller images observe `MTLGPUFamilyMac2` (excluding Apple system frameworks, `WebGPU.framework`, and Firefox `XUL`).
+   - Adds fallback `MTLCompileOptionsInternal` `mathMode`/`setMathMode:` and `mathFloatingPointFunctions`/`setMathFloatingPointFunctions:` methods only when absent (for legacy Ventura 13.2.1 `MetalOld.dylib` on macOS 15+).
+3. `angle-metal-link` (`tools/`): Mach-O CLI utility that attaches, removes, or inspects an `LC_LOAD_WEAK_DYLIB` entry in existing Mach-O header slack without shifting segments, sections, or offsets, then atomically re-signs the binary ad-hoc with `codesign`.
+
+## Boot Arguments and Environment Controls
+
+Kernel boot arguments (`AngleMetalFixup.kext`):
+- `-angleoff`: disable `AngleMetalFixup.kext`.
+- `-angledbg`: log milestone diagnostics for gated `IOPlatformExpertDevice:model` queries (also enabled by `-liludbgall`).
+- `-anglebeta`: allow loading on macOS releases newer than macOS 26 (Tahoe).
+- `-angle-nomodel`: load without routing `_mac_iokit_check_get_property`.
+
+Userspace environment variables (`libAngleMetalCompat.dylib`):
+- `ANGLE_METAL_COMPAT_DISABLE=1`: skip constructor setup.
+- `ANGLE_METAL_COMPAT_DEBUG=1`: log milestone `supportsFamily:Mac2` allow/deny decisions to `stderr`.
+
+## Building and Testing
+
+Portable policy tests (`make test`) and static analysis (`make analyze`) run on both Linux and macOS. Full kext, compatibility dylib, and Mach-O linker builds require macOS with Xcode Command Line Tools.
+
+Fetch pinned `MacKernelSDK` and `Lilu.kext` dependencies (or pass `MACKERNELSDK=... LILU_KEXT=...`):
+
+```sh
+make deps
+make all
+make test
+make analyze
+make verify
+```
+
+## Linking a Target Metal Driver
+
+Inspect available Mach-O header slack, attach `LC_LOAD_WEAK_DYLIB`, or unlink cleanly:
+
+```sh
+./build/Release/angle-metal-link status /path/to/AppleIntelHD4000GraphicsMTLDriver
+./build/Release/angle-metal-link add /path/to/AppleIntelHD4000GraphicsMTLDriver
+./build/Release/angle-metal-link remove /path/to/AppleIntelHD4000GraphicsMTLDriver
+```
+
+## License
+
+Licensed under the BSD 3-Clause License. See [LICENSE](LICENSE), [NOTICE](NOTICE), and [TRADEMARKS.md](TRADEMARKS.md).
