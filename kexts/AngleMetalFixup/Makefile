@@ -1,6 +1,7 @@
 # Build system for AngleMetalFixup (kext + userspace compat dylib + Mach-O linker CLI)
 
-REPO_ROOT := $(CURDIR)
+KEXT_DIR := $(CURDIR)
+REPO_ROOT ?= $(abspath $(CURDIR)/../..)
 BUILD_ROOT ?= $(REPO_ROOT)/build
 DEPS_DIR := $(REPO_ROOT)/third_party
 MACKERNELSDK ?= $(DEPS_DIR)/MacKernelSDK
@@ -12,6 +13,7 @@ LILU_SHA256 := e95df95d82e8b151047abf359ecd9c853755c59293e19dfcc3907da8fbd8cf89
 MACKERNELSDK_COMMIT := 3f750085caa17ec3a7880f11c11bf4f48cd6a164
 
 PRODUCT := AngleMetalFixup
+KEXT_BUILD_DIR := $(BUILD_ROOT)/$(PRODUCT)
 KEXT_BUNDLE_ID := org.anglemetalfixup.AngleMetalFixup
 COMPAT_NAME := libAngleMetalCompat.dylib
 COMPAT_BUNDLE_ID := org.anglemetalfixup.libAngleMetalCompat
@@ -19,7 +21,7 @@ COMPAT_INSTALL_NAME ?= /System/Library/PrivateFrameworks/libAngleMetalCompat.dyl
 LINK_TOOL := angle-metal-link
 LINK_TOOL_ID := org.anglemetalfixup.angle-metal-link
 
-VERSION := $(strip $(shell cat "$(REPO_ROOT)/VERSION"))
+VERSION := $(strip $(shell cat "$(KEXT_DIR)/VERSION"))
 ifeq ($(VERSION),)
 $(error Missing or empty VERSION file)
 endif
@@ -50,7 +52,7 @@ CLANG_RT_KEXT ?=
 HOST_PLATFORM_FLAGS :=
 endif
 
-VERSION_STAMP := $(BUILD_ROOT)/build_version.stamp
+VERSION_STAMP := $(KEXT_BUILD_DIR)/build_version.stamp
 
 # Kernel extension sources and flags
 KEXT_CXX_SRCS := kext/src/plugin_entry.cpp kext/src/angle_hooks.cpp
@@ -65,8 +67,8 @@ KEXT_COMMON_FLAGS := \
 	-isystem "$(MACKERNELSDK)/Headers" \
 	-isystem "$(MACKERNELSDK)/Headers/libkern" \
 	-isystem "$(LILU_RES)" \
-	-I"$(REPO_ROOT)/common" \
-	-I"$(REPO_ROOT)/kext/src" \
+	-I"$(KEXT_DIR)/common" \
+	-I"$(KEXT_DIR)/kext/src" \
 	-DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT \
 	-DPRODUCT_NAME=$(PRODUCT) \
 	-DMODULE_VERSION=$(BUILD_VERSION) \
@@ -96,8 +98,8 @@ USER_COMMON_FLAGS := \
 	-arch x86_64 \
 	-isysroot "$(SDKROOT)" \
 	-mmacosx-version-min=12.0 \
-	-I"$(REPO_ROOT)/common" \
-	-I"$(REPO_ROOT)/compat/include" \
+	-I"$(KEXT_DIR)/common" \
+	-I"$(KEXT_DIR)/compat/include" \
 	-DMODULE_VERSION=$(BUILD_VERSION) \
 	-fstack-protector-strong \
 	-Wall -Wextra -Werror
@@ -124,7 +126,7 @@ TOOL_LDFLAGS := \
 	-Wl,-dead_strip
 
 # Test flags (ASan + UBSan; overridable e.g. for CodeQL extraction)
-TEST_DIR := $(BUILD_ROOT)/test
+TEST_DIR := $(KEXT_BUILD_DIR)/test
 SANITIZE_FLAGS ?= \
 	-O1 -g -fno-omit-frame-pointer \
 	-fsanitize=address,undefined \
@@ -166,15 +168,15 @@ deps:
 
 define CONFIG_RULES
 $(1)_OPT := $(2)
-$(1)_DIR := $(BUILD_ROOT)/$(1)
-$(1)_OBJ := $(BUILD_ROOT)/obj/$(1)
+$(1)_DIR := $(KEXT_BUILD_DIR)/$(1)
+$(1)_OBJ := $(KEXT_BUILD_DIR)/obj/$(1)
 
 $(1)_KEXT := $$($(1)_DIR)/$(PRODUCT).kext
 $(1)_KEXT_BIN := $$($(1)_KEXT)/Contents/MacOS/$(PRODUCT)
 $(1)_KEXT_PLIST := $$($(1)_KEXT)/Contents/Info.plist
 $(1)_COMPAT := $$($(1)_DIR)/$(COMPAT_NAME)
 $(1)_TOOL := $$($(1)_DIR)/$(LINK_TOOL)
-$(1)_ZIP := $(BUILD_ROOT)/$(ARCHIVE_STEM)-$(1).zip
+$(1)_ZIP := $(KEXT_BUILD_DIR)/$(ARCHIVE_STEM)-$(1).zip
 
 $(1)_KEXT_OBJS := \
 	$$($(1)_OBJ)/kext_plugin_entry.o \
@@ -208,7 +210,7 @@ $$($(1)_KEXT_BIN): $$($(1)_KEXT_OBJS)
 	"$(CXX)" $(KEXT_LDFLAGS) $$^ $(KEXT_LDLIBS) -o "$$@"
 	$(if $(filter Release,$(1)),"$(STRIP)" -x "$$@",)
 
-$$($(1)_KEXT_PLIST): kext/Info.plist $(VERSION_STAMP)
+$$($(1)_KEXT_PLIST): Info.plist $(VERSION_STAMP)
 	@mkdir -p "$$(dir $$@)"
 	python3 -c 'import plistlib, sys; p = plistlib.loads(open(sys.argv[1], "rb").read()); p["CFBundleVersion"] = sys.argv[3]; p["CFBundleShortVersionString"] = sys.argv[3]; p["OSBundleCompatibleVersion"] = sys.argv[3]; p["AngleMetalFixupBuild"] = sys.argv[4]; open(sys.argv[2], "wb").write(plistlib.dumps(p))' "$$<" "$$@" "$(BUILD_VERSION)" "$(BUILD_TAG)"
 
@@ -261,16 +263,21 @@ compat: $(Release_COMPAT) $(Debug_COMPAT)
 tools: $(Release_TOOL) $(Debug_TOOL)
 
 checksums: Release Debug
-	@cd "$(BUILD_ROOT)" && shasum -a 256 "$(ARCHIVE_STEM)-Release.zip" "$(ARCHIVE_STEM)-Debug.zip" > SHA256SUMS.txt
+	@cd "$(KEXT_BUILD_DIR)" && \
+	if command -v shasum >/dev/null 2>&1; then \
+		shasum -a 256 "$(ARCHIVE_STEM)-Release.zip" "$(ARCHIVE_STEM)-Debug.zip" > SHA256SUMS.txt; \
+	else \
+		sha256sum "$(ARCHIVE_STEM)-Release.zip" "$(ARCHIVE_STEM)-Debug.zip" > SHA256SUMS.txt; \
+	fi
 
 test:
 	@mkdir -p "$(TEST_DIR)/callers"
-	"$(CC)" $(TEST_FLAGS) -std=c11 -I"$(REPO_ROOT)/common" \
+	"$(CC)" $(TEST_FLAGS) -std=c11 -I"$(KEXT_DIR)/common" \
 		common/angle_policy.c tests/test_policy.c \
 		-o "$(TEST_DIR)/test_policy"
 	"$(TEST_DIR)/test_policy"
 ifeq ($(UNAME_S),Darwin)
-	"$(CC)" $(TEST_FLAGS) -std=c11 -I"$(REPO_ROOT)/common" -I"$(REPO_ROOT)/tools" -I"$(REPO_ROOT)/compat/include" \
+	"$(CC)" $(TEST_FLAGS) -std=c11 -I"$(KEXT_DIR)/common" -I"$(KEXT_DIR)/tools" -I"$(KEXT_DIR)/compat/include" \
 		common/angle_policy.c tools/angle_metal_link.c tests/test_macho_link.c \
 		-o "$(TEST_DIR)/test_macho_link"
 	"$(TEST_DIR)/test_macho_link"
@@ -285,20 +292,20 @@ ifeq ($(UNAME_S),Darwin)
 
 	# Build a test-path copy of libAngleMetalCompat.dylib with ASan/UBSan enabled
 	"$(CC)" $(TEST_FLAGS) -fno-objc-arc -fvisibility=hidden -dynamiclib \
-		-I"$(REPO_ROOT)/common" -I"$(REPO_ROOT)/compat/include" \
+		-I"$(KEXT_DIR)/common" -I"$(KEXT_DIR)/compat/include" \
 		-DMODULE_VERSION=$(BUILD_VERSION) \
 		-install_name "$(TEST_DIR)/$(COMPAT_NAME)" \
 		common/angle_policy.c compat/src/angle_metal_compat.m -lobjc \
 		-o "$(TEST_DIR)/$(COMPAT_NAME)"
 
 	"$(CC)" $(TEST_FLAGS) -fno-objc-arc \
-		-I"$(REPO_ROOT)/common" -I"$(REPO_ROOT)/compat/include" \
+		-I"$(KEXT_DIR)/common" -I"$(KEXT_DIR)/compat/include" \
 		common/angle_policy.c tests/test_compat_runtime.m \
 		"$(TEST_DIR)/$(COMPAT_NAME)" -framework Foundation -lobjc \
 		-o "$(TEST_DIR)/test_compat_runtime"
 	"$(TEST_DIR)/test_compat_runtime" "$(TEST_DIR)/callers"
 endif
-	python3 "$(REPO_ROOT)/scripts/verify_artifacts.py" --self-test
+	python3 "$(KEXT_DIR)/scripts/verify_artifacts.py" --self-test
 
 analyze:
 ifeq ($(UNAME_S),Darwin)
@@ -316,25 +323,23 @@ ifeq ($(UNAME_S),Darwin)
 	for f in tools/angle_metal_link.c tools/main.c; do \
 		echo "Analyzing $$f"; \
 		"$(CC)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror $(TOOL_CFLAGS) -Os -DNDEBUG "$$f"; \
-	done; \
-	rm -f *.plist
+	done
 else
 	@set -e; \
 	for f in common/angle_policy.c tests/test_policy.c; do \
 		echo "Analyzing host-portable $$f"; \
-		"$(CC)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror -std=c11 -Wall -Wextra -I"$(REPO_ROOT)/common" "$$f"; \
-	done; \
-	rm -f *.plist
+		"$(CC)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror -std=c11 -Wall -Wextra -I"$(KEXT_DIR)/common" "$$f"; \
+	done
 endif
 
-verify: all
-	python3 "$(REPO_ROOT)/scripts/verify_artifacts.py" \
-		--repo-root "$(REPO_ROOT)" \
-		--build-dir "$(BUILD_ROOT)" \
+verify:
+	python3 "$(KEXT_DIR)/scripts/verify_artifacts.py" \
+		--repo-root "$(KEXT_DIR)" \
+		--build-dir "$(KEXT_BUILD_DIR)" \
 		--version "$(BUILD_VERSION)" \
 		--archive-tag "$(ARCHIVE_TAG)" \
 		--build-tag "$(BUILD_TAG)" \
 		--compat-install-name "$(COMPAT_INSTALL_NAME)"
 
 clean:
-	rm -rf "$(BUILD_ROOT)"
+	rm -rf "$(KEXT_BUILD_DIR)"

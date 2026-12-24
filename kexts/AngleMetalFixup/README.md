@@ -52,4 +52,4 @@ Inspect available Mach-O header slack, attach `LC_LOAD_WEAK_DYLIB`, or unlink cl
 
 ## License
 
-Licensed under the BSD 3-Clause License. See [LICENSE](LICENSE), [NOTICE](NOTICE), and [TRADEMARKS.md](TRADEMARKS.md).
+Licensed under the BSD 3-Clause License. See [LICENSE](../../LICENSE), [NOTICE](../../NOTICE), and [TRADEMARKS.md](../../TRADEMARKS.md).
