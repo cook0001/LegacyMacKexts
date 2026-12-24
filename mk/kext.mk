@@ -1,4 +1,4 @@
-# Shared build rules for Lilu kexts in LegacyMacKexts.
+# Shared build rules for kexts in LegacyMacKexts.
 # Expects the including kext Makefile to define:
 #   PRODUCT      - Bundle and binary name (e.g. KeplerFixup)
 #   BUNDLE_ID    - CFBundleIdentifier (e.g. org.legacymackexts.KeplerFixup)
@@ -6,6 +6,14 @@
 #   C_SRCS       - Kernel C source files (relative to kext dir)
 #   POLICY_SRCS  - Host-testable C++ source files (no kernel headers)
 #   TEST_SRCS    - Host unit test C++ source files
+# Optional:
+#   USE_LILU         - 1 (default) to compile Lilu plugin_start.cpp and include Lilu headers, 0 for standalone kexts
+#   KEXT_KIND        - lilu (default) or library (passed to verify_kext.py)
+#   REQUIRED_EXPORTS - Space-separated Mach-O symbol names that must be exported (e.g. _HDAReadLocalResources)
+
+USE_LILU ?= 1
+KEXT_KIND ?= lilu
+REQUIRED_EXPORTS ?=
 
 REPO_ROOT ?= $(abspath $(CURDIR)/../..)
 BUILD_ROOT ?= $(REPO_ROOT)/build
@@ -51,6 +59,8 @@ KEXT_BUILD_DIR := $(BUILD_ROOT)/$(PRODUCT)
 VERSION_STAMP := $(KEXT_BUILD_DIR)/build_version.stamp
 LILU_START_SRC := $(LILU_RES)/Library/plugin_start.cpp
 
+LILU_COMMON_FLAGS := $(if $(filter 1,$(USE_LILU)),-isystem $(LILU_RES) -DLILU_KEXTPATCH_SUPPORT=1,)
+
 COMMON_FLAGS := \
 	-arch x86_64 \
 	-mkernel \
@@ -58,13 +68,12 @@ COMMON_FLAGS := \
 	-nostdinc \
 	-isystem $(MACKERNELSDK)/Headers \
 	-isystem $(MACKERNELSDK)/Headers/libkern \
-	-isystem $(LILU_RES) \
+	$(LILU_COMMON_FLAGS) \
 	-I$(CURDIR)/src \
 	-DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT \
 	-DPRODUCT_NAME=$(PRODUCT) \
 	-DMODULE_VERSION=$(BUILD_VERSION) \
 	-DLMK_BUILD_TAG='"$(BUILD_TAG)"' \
-	-DLILU_KEXTPATCH_SUPPORT=1 \
 	-fno-builtin \
 	-fno-common \
 	-fstack-protector-strong \
@@ -106,7 +115,7 @@ $(1)_ZIP := $(KEXT_BUILD_DIR)/$(ARCHIVE_STEM)-$(1).zip
 $(1)_OBJS := \
 	$$(patsubst src/%.cpp,$$($(1)_OBJ_DIR)/%.o,$(CXX_SRCS)) \
 	$$(patsubst src/%.c,$$($(1)_OBJ_DIR)/%.o,$(C_SRCS)) \
-	$$($(1)_OBJ_DIR)/plugin_start.o
+	$(if $(filter 1,$(USE_LILU)),$$($(1)_OBJ_DIR)/plugin_start.o,)
 
 $$($(1)_OBJ_DIR)/plugin_entry.o: $(VERSION_STAMP)
 $$($(1)_OBJ_DIR)/kmod_info.o: $(VERSION_STAMP)
@@ -193,6 +202,8 @@ verify:
 		--product "$(PRODUCT)" \
 		--bundle-id "$(BUNDLE_ID)" \
 		--version "$(BUILD_VERSION)" \
+		--kind "$(KEXT_KIND)" \
+		$(foreach sym,$(REQUIRED_EXPORTS),--require-export "$(sym)") \
 		--archive-tag "$(ARCHIVE_TAG)" \
 		--build-tag "$(BUILD_TAG)"
 

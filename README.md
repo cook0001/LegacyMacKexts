@@ -1,6 +1,6 @@
 # LegacyMacKexts
 
-Focused, open-source Lilu kernel extensions for legacy Intel Macs running newer macOS releases.
+Focused, open-source kernel extensions for legacy Intel Macs running newer macOS releases.
 
 Each kext in `kexts/` is built and versioned independently so patchers such as BridgePatcher or OpenCore Legacy Patcher only inject what a specific Mac's hardware requires.
 
@@ -9,6 +9,7 @@ Each kext in `kexts/` is built and versioned independently so patchers such as B
 | Kext | Bundle ID | Target | Summary |
 | --- | --- | --- | --- |
 | [KeplerFixup](kexts/KeplerFixup/README.md) | `org.legacymackexts.KeplerFixup` | macOS 12-26 (`x86_64`) | Suppresses `IOAccelDisplayPipe::display_change_handler` fault-log flood and redundant GPU busy-lock cycles on NVIDIA Kepler AGPM speed-change events |
+| [AppleHDAResourceProvider](kexts/AppleHDAResourceProvider/README.md) | `org.legacymackexts.AppleHDAResourceProvider` | macOS 26 (`x86_64`) | Standalone library kext supplying `HDAReadLocalResources` / `HDACancelResourceOp` for OpenCore-injected `AppleHDA.kext` by reading `.xml.zlib` resources from `/System/Library/Extensions/AppleHDA.kext/Contents/Resources` |
 
 ## Repository Layout
 

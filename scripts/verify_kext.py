@@ -32,6 +32,7 @@ VM_PROT_EXECUTE = 0x4
 N_TYPE = 0x0E
 N_UNDF = 0x0
 N_SECT = 0x0E
+N_EXT = 0x01
 N_STAB = 0xE0
 
 UNSAFE_STRING_SYMS = {"_strcpy", "_strcat", "_sprintf", "_vsprintf"}
@@ -43,6 +44,12 @@ REQUIRED_KPI_LIBS = {
     "com.apple.kpi.libkern",
     "com.apple.kpi.mach",
     "com.apple.kpi.unsupported",
+}
+REQUIRED_LIBRARY_KPI_LIBS = {
+    "com.apple.kpi.bsd",
+    "com.apple.kpi.iokit",
+    "com.apple.kpi.libkern",
+    "com.apple.kpi.mach",
 }
 KEXT_VERSION_RE = re.compile(r"^\d{1,5}\.\d{1,5}\.\d{1,5}$")
 ARCHIVE_TAG_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.-]{0,31}$")
@@ -96,7 +103,13 @@ def extract_x86_64_slice(data: bytes) -> tuple[bytes, int]:
     return data, cpusubtype & CPU_SUBTYPE_MASK
 
 
-def inspect_macho(data: bytes, product: str) -> None:
+def inspect_macho(
+    data: bytes,
+    product: str,
+    *,
+    kind: str = "lilu",
+    require_exports: list[str] | None = None,
+) -> None:
     slice_data, _ = extract_x86_64_slice(data)
     if len(slice_data) < 32:
         raise ValueError("x86_64 Mach-O slice is truncated")
@@ -145,6 +158,7 @@ def inspect_macho(data: bytes, product: str) -> None:
 
     undef_syms: set[str] = set()
     defined_syms: set[str] = set()
+    defined_ext_syms: set[str] = set()
     for i in range(nsyms):
         n_strx, n_type, _, _, _ = struct.unpack_from("<IBBHQ", slice_data, symoff + i * 16)
         if n_type & N_STAB:
@@ -160,6 +174,8 @@ def inspect_macho(data: bytes, product: str) -> None:
             undef_syms.add(name)
         elif sym_kind == N_SECT:
             defined_syms.add(name)
+            if n_type & N_EXT:
+                defined_ext_syms.add(name)
 
     unsafe = sorted(UNSAFE_STRING_SYMS & undef_syms)
     if unsafe:
@@ -168,9 +184,14 @@ def inspect_macho(data: bytes, product: str) -> None:
     if STACK_CHK_SYM not in undef_syms:
         raise ValueError(f"Missing {STACK_CHK_SYM}; build does not appear to have stack protector enabled")
 
-    metaclass_sym = f"__ZN{len(product)}{product}10gMetaClassE"
-    if metaclass_sym not in defined_syms:
-        raise ValueError(f"Missing IOClass metaclass symbol {metaclass_sym}")
+    if kind == "lilu":
+        metaclass_sym = f"__ZN{len(product)}{product}10gMetaClassE"
+        if metaclass_sym not in defined_syms:
+            raise ValueError(f"Missing IOClass metaclass symbol {metaclass_sym}")
+
+    for sym in require_exports or []:
+        if sym not in defined_ext_syms:
+            raise ValueError(f"Missing required exported symbol {sym}")
 
 
 def verify_license_text(text: str) -> None:
@@ -182,7 +203,15 @@ def verify_license_text(text: str) -> None:
             raise ValueError(f"LICENSE is missing BSD-3-Clause text: {marker}")
 
 
-def verify_plist(plist: dict, product: str, bundle_id: str, version: str, build_tag: str | None) -> None:
+def verify_plist(
+    plist: dict,
+    product: str,
+    bundle_id: str,
+    version: str,
+    build_tag: str | None,
+    *,
+    kind: str = "lilu",
+) -> None:
     expected = {
         "CFBundleExecutable": product,
         "CFBundleIdentifier": bundle_id,
@@ -205,7 +234,8 @@ def verify_plist(plist: dict, product: str, bundle_id: str, version: str, build_
     libs = plist.get("OSBundleLibraries")
     if not isinstance(libs, dict):
         raise ValueError("Info.plist missing OSBundleLibraries")
-    missing_libs = sorted(REQUIRED_KPI_LIBS - set(libs))
+    required_libs = REQUIRED_LIBRARY_KPI_LIBS if kind == "library" else REQUIRED_KPI_LIBS
+    missing_libs = sorted(required_libs - set(libs))
     if missing_libs:
         raise ValueError(f"OSBundleLibraries missing required entries: {', '.join(missing_libs)}")
 
@@ -216,14 +246,29 @@ def verify_plist(plist: dict, product: str, bundle_id: str, version: str, build_
                 raise ValueError(f"{lib_name} version {lib_ver} exceeds 12.0.0 baseline")
 
     personalities = plist.get("IOKitPersonalities")
-    if not isinstance(personalities, dict) or product not in personalities:
-        raise ValueError(f"Info.plist missing IOKitPersonalities/{product}")
-    entry = personalities[product]
-    if entry.get("IOClass") != product or entry.get("CFBundleIdentifier") != bundle_id:
-        raise ValueError(f"IOKitPersonalities/{product} IOClass or CFBundleIdentifier mismatch")
+    if kind == "library":
+        if isinstance(personalities, dict):
+            for pname, pentry in personalities.items():
+                if isinstance(pentry, dict) and "IOUserClientClass" in pentry:
+                    raise ValueError(f"Library kext personality {pname} must not expose IOUserClientClass")
+    else:
+        if not isinstance(personalities, dict) or product not in personalities:
+            raise ValueError(f"Info.plist missing IOKitPersonalities/{product}")
+        entry = personalities[product]
+        if entry.get("IOClass") != product or entry.get("CFBundleIdentifier") != bundle_id:
+            raise ValueError(f"IOKitPersonalities/{product} IOClass or CFBundleIdentifier mismatch")
 
 
-def verify_zip(zip_path: Path, product: str, bundle_id: str, version: str, build_tag: str | None) -> dict:
+def verify_zip(
+    zip_path: Path,
+    product: str,
+    bundle_id: str,
+    version: str,
+    build_tag: str | None,
+    *,
+    kind: str = "lilu",
+    require_exports: list[str] | None = None,
+) -> dict:
     if not zip_path.is_file():
         raise ValueError(f"Missing archive: {zip_path}")
 
@@ -246,9 +291,9 @@ def verify_zip(zip_path: Path, product: str, bundle_id: str, version: str, build
                 raise ValueError(f"{zip_path.name} missing required entry {required}")
 
         plist_data = plistlib.loads(zf.read(plist_rel))
-        verify_plist(plist_data, product, bundle_id, version, build_tag)
+        verify_plist(plist_data, product, bundle_id, version, build_tag, kind=kind)
         verify_license_text(zf.read(license_rel).decode("utf-8"))
-        inspect_macho(zf.read(bin_rel), product)
+        inspect_macho(zf.read(bin_rel), product, kind=kind, require_exports=require_exports)
         return plist_data
 
 
@@ -318,6 +363,24 @@ def run_self_test() -> int:
         return header + seg + symcmd + sym_bytes + bytes(strtab)
 
     inspect_macho(make_macho(), "KeplerFixup")
+    inspect_macho(
+        make_macho(defs=["_HDAReadLocalResources", "_HDACancelResourceOp"]),
+        "AppleHDAResourceProvider",
+        kind="library",
+        require_exports=["_HDAReadLocalResources", "_HDACancelResourceOp"],
+    )
+
+    try:
+        inspect_macho(
+            make_macho(defs=["_HDAReadLocalResources"]),
+            "AppleHDAResourceProvider",
+            kind="library",
+            require_exports=["_HDAReadLocalResources", "_HDACancelResourceOp"],
+        )
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Self-test expected failure for missing required export")
 
     for label, bad_kwargs in [
         ("x86_64h", {"cpusubtype": CPU_SUBTYPE_X86_64_H}),
@@ -369,6 +432,8 @@ def main() -> int:
     parser.add_argument("--product")
     parser.add_argument("--bundle-id")
     parser.add_argument("--version")
+    parser.add_argument("--kind", choices=("lilu", "library"), default="lilu")
+    parser.add_argument("--require-export", action="append", default=[])
     parser.add_argument("--archive-tag", default="")
     parser.add_argument("--build-tag", default=None)
     args = parser.parse_args()
@@ -395,8 +460,24 @@ def main() -> int:
     release_name = f"{stem}-Release.zip"
     debug_name = f"{stem}-Debug.zip"
 
-    rel_plist = verify_zip(args.build_dir / release_name, args.product, args.bundle_id, args.version, args.build_tag)
-    dbg_plist = verify_zip(args.build_dir / debug_name, args.product, args.bundle_id, args.version, args.build_tag)
+    rel_plist = verify_zip(
+        args.build_dir / release_name,
+        args.product,
+        args.bundle_id,
+        args.version,
+        args.build_tag,
+        kind=args.kind,
+        require_exports=args.require_export,
+    )
+    dbg_plist = verify_zip(
+        args.build_dir / debug_name,
+        args.product,
+        args.bundle_id,
+        args.version,
+        args.build_tag,
+        kind=args.kind,
+        require_exports=args.require_export,
+    )
     if rel_plist != dbg_plist:
         raise ValueError("Release and Debug Info.plist contents differ")
 
