@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0 or v0.1.0-rc.1)"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Verify, Attest & Publish Release
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate release tag against VERSION
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="$REF_NAME"
+          if [ "$EVENT_NAME" != "push" ]; then
+            TAG="$INPUT_TAG"
+          fi
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-([0-9A-Za-z][0-9A-Za-z.-]{0,31}))?$ ]]; then
+            echo "::error::Release tag '$TAG' must match vX.Y.Z or vX.Y.Z-<suffix>."
+            exit 1
+          fi
+          TAG_VER="${BASH_REMATCH[1]}"
+          ARCHIVE_TAG="${BASH_REMATCH[3]}"
+          FILE_VER="$(tr -d '[:space:]' < VERSION)"
+          if [ "$TAG_VER" != "$FILE_VER" ]; then
+            echo "::error::Tag version '$TAG_VER' does not match VERSION '$FILE_VER'."
+            exit 1
+          fi
+          PRERELEASE="false"
+          if [ -n "$ARCHIVE_TAG" ]; then
+            PRERELEASE="true"
+          fi
+          STEM="AngleMetalFixup-${TAG_VER}"
+          if [ -n "$ARCHIVE_TAG" ]; then
+            STEM="${STEM}-${ARCHIVE_TAG}"
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$TAG_VER"
+            echo "archive_tag=$ARCHIVE_TAG"
+            echo "prerelease=$PRERELEASE"
+            echo "stem=$STEM"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Fetch pinned MacKernelSDK and Lilu
+        run: make deps
+
+      - name: Build, test, analyze, and verify release artifacts
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          ARCHIVE_TAG: ${{ steps.meta.outputs.archive_tag }}
+        run: |
+          set -euo pipefail
+          make clean
+          make test
+          make analyze
+          make BUILD_TAG="$RELEASE_TAG" ARCHIVE_TAG="$ARCHIVE_TAG" all
+          make BUILD_TAG="$RELEASE_TAG" ARCHIVE_TAG="$ARCHIVE_TAG" verify
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            build/${{ steps.meta.outputs.stem }}-Release.zip
+            build/${{ steps.meta.outputs.stem }}-Debug.zip
+            build/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          STEM: ${{ steps.meta.outputs.stem }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          REL_ZIP="build/${STEM}-Release.zip"
+          DBG_ZIP="build/${STEM}-Debug.zip"
+          SUMS="build/SHA256SUMS.txt"
+
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "Release \`${RELEASE_TAG}\` of AngleMetalFixup (\`AngleMetalFixup.kext\`, \`libAngleMetalCompat.dylib\`, and \`angle-metal-link\`)."
+            echo ""
+            echo "## SHA-256 Checksums"
+            echo ""
+            echo '```text'
+            cat "$SUMS"
+            echo '```'
+          } > "$NOTES_FILE"
+
+          ARGS=(--title "$RELEASE_TAG" --notes-file "$NOTES_FILE")
+          if [ "$PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          if [ "$EVENT_NAME" != "push" ]; then
+            ARGS+=(--target "$TARGET_SHA")
+          fi
+          gh release create "$RELEASE_TAG" "${ARGS[@]}" "$REL_ZIP" "$DBG_ZIP" "$SUMS"
