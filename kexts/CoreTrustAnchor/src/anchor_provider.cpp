@@ -16,23 +16,18 @@
 
 OSDefineMetaClassAndStructors(CoreTrustAnchorProvider, IOService)
 
-namespace {
+namespace ctanchor {
 
-constexpr const char *kPropAnchorsArray = "CoreTrustAnchors";
-constexpr const char *kPropAnchorId = "CoreTrustAnchorID";
-constexpr const char *kPropRootSpki = "CoreTrustRootSPKI";
-constexpr const char *kPropRootSkid = "CoreTrustRootSKID";
-
-void updateMainServiceProperties() {
+void publishServiceProperties() {
 	if (ADDPR(selfInstance) == nullptr)
 		return;
 
-	const ctanchor::HookStats stats = ctanchor::getHookStats();
+	const HookStats stats = getHookStats();
 	ADDPR(selfInstance)->setProperty("CoreTrustHooked", stats.hooked);
 	ADDPR(selfInstance)->setProperty("SkipNativeNullPolicy", stats.skipNativeNullPolicy);
 	ADDPR(selfInstance)->setProperty("AppleRootFlags", stats.appleRootFlags, 64);
 
-	ctanchor::TrustStore &store = ctanchor::globalTrustStore();
+	TrustStore &store = globalTrustStore();
 	const size_t count = store.anchorCount();
 	ADDPR(selfInstance)->setProperty("AnchorCount", static_cast<uint64_t>(count), 64);
 
@@ -52,6 +47,15 @@ void updateMainServiceProperties() {
 		loaded->release();
 	}
 }
+
+} // namespace ctanchor
+
+namespace {
+
+constexpr const char *kPropAnchorsArray = "CoreTrustAnchors";
+constexpr const char *kPropAnchorId = "CoreTrustAnchorID";
+constexpr const char *kPropRootSpki = "CoreTrustRootSPKI";
+constexpr const char *kPropRootSkid = "CoreTrustRootSKID";
 
 } // namespace
 
@@ -108,7 +112,7 @@ void CoreTrustAnchorProvider::publishStatus(uint32_t accepted, uint32_t rejected
 	setProperty("AcceptedAnchors", static_cast<uint64_t>(accepted), 32);
 	setProperty("RejectedAnchors", static_cast<uint64_t>(rejected), 32);
 	setProperty("TotalAnchors", static_cast<uint64_t>(ctanchor::globalTrustStore().anchorCount()), 32);
-	updateMainServiceProperties();
+	ctanchor::publishServiceProperties();
 }
 
 bool CoreTrustAnchorProvider::start(IOService *provider) {

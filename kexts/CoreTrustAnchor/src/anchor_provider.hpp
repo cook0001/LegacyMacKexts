@@ -18,4 +18,8 @@ private:
 	void publishStatus(uint32_t accepted, uint32_t rejected);
 };
 
+namespace ctanchor {
+void publishServiceProperties();
+} // namespace ctanchor
+
 #endif // CORETRUST_ANCHOR_ANCHOR_PROVIDER_HPP

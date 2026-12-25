@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Daniel Cook (cook0001). All Rights Reserved.
 
 #include "coretrust_hooks.hpp"
+#include "anchor_provider.hpp"
 #include "trust_store.hpp"
 
 #include <Headers/kern_util.hpp>
@@ -162,6 +163,7 @@ bool hookCoreTrust(KernelPatcher &patcher, size_t index, mach_vm_address_t addre
 	}
 
 	__atomic_store_n(&gHooked, true, __ATOMIC_RELEASE);
+	publishServiceProperties();
 	SYSLOG("ctanchor", "hooked CoreTrust (skipNullPrologue=%d)", nullPrologue ? 1 : 0);
 	return true;
 }
