@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Daniel Cook (cook0001). All Rights Reserved.
+#
+# OpenSSL X.509 profile for 3-tier RSA code-signing chains anchored by CoreTrustAnchor.
+
+[req]
+distinguished_name = req_dn
+prompt = no
+
+[req_dn]
+C = US
+O = PatchCraft
+CN = PatchCraft Root CA
+
+[root_ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+
+[intermediate_ca]
+basicConstraints = critical, CA:TRUE, pathlen:0
+keyUsage = critical, digitalSignature, keyCertSign, cRLSign
+extendedKeyUsage = critical, codeSigning
+1.2.840.113635.100.6.22 = ASN1:NULL
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+
+[code_signing]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+1.2.840.113635.100.6.22 = ASN1:NULL
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always

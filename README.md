@@ -11,6 +11,7 @@ Each kext in `kexts/` is built and versioned independently so patchers such as B
 | [KeplerFixup](kexts/KeplerFixup/README.md) | `org.legacymackexts.KeplerFixup` | macOS 12-26 (`x86_64`) | Suppresses `IOAccelDisplayPipe::display_change_handler` fault-log flood and redundant GPU busy-lock cycles on NVIDIA Kepler AGPM speed-change events |
 | [AppleHDAResourceProvider](kexts/AppleHDAResourceProvider/README.md) | `org.legacymackexts.AppleHDAResourceProvider` | macOS 26 (`x86_64`) | Standalone library kext supplying `HDAReadLocalResources` / `HDACancelResourceOp` for OpenCore-injected `AppleHDA.kext` by reading `.xml.zlib` resources from `/System/Library/Extensions/AppleHDA.kext/Contents/Resources` |
 | [AngleMetalFixup](kexts/AngleMetalFixup/README.md) | `org.anglemetalfixup.AngleMetalFixup` | macOS 12-26 (`x86_64`) | Lilu kext, userspace `libAngleMetalCompat.dylib`, and `angle-metal-link` Mach-O utility enabling ANGLE Metal in browsers on legacy `MTLGPUFamilyMac1` Intel and NVIDIA Kepler Macs |
+| [CoreTrustAnchor](kexts/CoreTrustAnchor/README.md) | `org.legacymackexts.CoreTrustAnchor` | macOS 11-26 (`x86_64`) | Lilu kext and codeless injector generator anchoring explicitly configured Root CA public keys in `CoreTrust.kext` so custom-signed root patches run with AMFI and Library Validation enabled |
 
 ## Repository Layout
 
