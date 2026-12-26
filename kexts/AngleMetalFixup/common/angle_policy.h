@@ -18,10 +18,9 @@ typedef enum AngleDeviceKind {
 	ANGLE_DEVICE_KEPLER = 2
 } AngleDeviceKind;
 
-// Default ANGLE Metal environment override strings applied once per browser process
+// Default ANGLE Metal environment override string applied once per browser process
 // with overwrite = 0 so explicit user settings take precedence.
 extern const char kAngleDisabledFeaturesDefault[];
-extern const char kAngleEnabledFeaturesDefault[];
 
 // Returns the final path component of path without allocating, or "" if NULL.
 const char *angle_path_basename(const char *path);

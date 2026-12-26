@@ -123,7 +123,7 @@ int main(int argc, char **argv) {
 	const char *callers_dir = argv[1];
 
 	// 1. Version and constructor gating for non-browser process ("test_compat_runtime").
-	assert(strcmp(angle_metal_compat_version(), "0.1.0") == 0);
+	assert(strcmp(angle_metal_compat_version(), "0.1.1") == 0);
 	assert(!angle_metal_compat_is_installed());
 	assert(getenv("ANGLE_FEATURE_OVERRIDES_DISABLED") == NULL);
 	assert(getenv("ANGLE_FEATURE_OVERRIDES_ENABLED") == NULL);
@@ -147,20 +147,24 @@ int main(int argc, char **argv) {
 	));
 	assert(unsetenv(ANGLE_METAL_COMPAT_DISABLE_ENV) == 0);
 
-	// 4. Respect user-provided ANGLE_FEATURE_OVERRIDES_ENABLED (overwrite = 0).
+	// 4. Respect user-provided ANGLE_FEATURE_OVERRIDES_DISABLED (overwrite = 0)
+	// and never touch ANGLE_FEATURE_OVERRIDES_ENABLED.
+	assert(setenv("ANGLE_FEATURE_OVERRIDES_DISABLED", "customDisabledFeature", 1) == 0);
 	assert(setenv("ANGLE_FEATURE_OVERRIDES_ENABLED", "customUserFeature", 1) == 0);
 	assert(angle_metal_compat_install_for_classes(
 		"Google Chrome Helper (GPU)", "MockBaseMTLDevice", "MockLegacyCompileOptions"
 	));
-	assert(strcmp(getenv("ANGLE_FEATURE_OVERRIDES_DISABLED"), kAngleDisabledFeaturesDefault) == 0);
+	assert(strcmp(getenv("ANGLE_FEATURE_OVERRIDES_DISABLED"), "customDisabledFeature") == 0);
 	assert(strcmp(getenv("ANGLE_FEATURE_OVERRIDES_ENABLED"), "customUserFeature") == 0);
 
-	// 5. Idempotent re-install populates unset env defaults and preserves existing swizzle.
+	// 5. Idempotent re-install populates unset disabled defaults, leaves enabled unset, and preserves swizzle.
+	assert(unsetenv("ANGLE_FEATURE_OVERRIDES_DISABLED") == 0);
 	assert(unsetenv("ANGLE_FEATURE_OVERRIDES_ENABLED") == 0);
 	assert(angle_metal_compat_install_for_classes(
 		"com.apple.WebKit.GPU", "MockBaseMTLDevice", "MockNativeCompileOptions"
 	));
-	assert(strcmp(getenv("ANGLE_FEATURE_OVERRIDES_ENABLED"), kAngleEnabledFeaturesDefault) == 0);
+	assert(strcmp(getenv("ANGLE_FEATURE_OVERRIDES_DISABLED"), kAngleDisabledFeaturesDefault) == 0);
+	assert(getenv("ANGLE_FEATURE_OVERRIDES_ENABLED") == NULL);
 
 	// 6. Dual-GPU & caller-image discrimination matrix via real dlopen/dladdr.
 	void *h_chrome = NULL, *h_angle = NULL, *h_webcore = NULL, *h_xul = NULL, *h_webgpu = NULL;

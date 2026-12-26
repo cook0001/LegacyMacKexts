@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Stop setting `ANGLE_FEATURE_OVERRIDES_ENABLED=hasEvents` in `libAngleMetalCompat.dylib` so ANGLE's native `!isNVIDIA()` guard (`crbug.com/1136673`) stays active on NVIDIA Kepler while Intel and AMD GPUs keep `hasEvents` enabled natively.
+- Keep `libAngleMetalCompat.dylib` Mach-O `-compatibility_version` pinned to `0.1.0` alongside `-current_version 0.1.1` for drop-in ABI compatibility with pre-linked Metal drivers.
+
 ## 0.1.0
 
 - Initial standalone `AngleMetalFixup.kext` Lilu plugin for browser-scoped `IOPlatformExpertDevice:model` gating on macOS 12 through macOS 26.

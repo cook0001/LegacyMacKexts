@@ -19,7 +19,7 @@
 #define AMF_STR(x) AMF_STR_INNER(x)
 
 #ifndef MODULE_VERSION
-#define MODULE_VERSION 0.1.0
+#define MODULE_VERSION 0.1.1
 #endif
 
 enum {
@@ -206,7 +206,6 @@ static void install_compile_options_shims_locked(const char *compile_options_cla
 
 static void apply_angle_env_defaults_locked(void) {
 	(void)setenv("ANGLE_FEATURE_OVERRIDES_DISABLED", kAngleDisabledFeaturesDefault, 0);
-	(void)setenv("ANGLE_FEATURE_OVERRIDES_ENABLED", kAngleEnabledFeaturesDefault, 0);
 }
 
 bool angle_metal_compat_install_for_classes(

@@ -17,6 +17,7 @@ KEXT_BUILD_DIR := $(BUILD_ROOT)/$(PRODUCT)
 KEXT_BUNDLE_ID := org.anglemetalfixup.AngleMetalFixup
 COMPAT_NAME := libAngleMetalCompat.dylib
 COMPAT_BUNDLE_ID := org.anglemetalfixup.libAngleMetalCompat
+COMPAT_ABI_VERSION := 0.1.0
 COMPAT_INSTALL_NAME ?= /System/Library/PrivateFrameworks/libAngleMetalCompat.dylib
 LINK_TOOL := angle-metal-link
 LINK_TOOL_ID := org.anglemetalfixup.angle-metal-link
@@ -113,7 +114,7 @@ COMPAT_LDFLAGS := \
 	-dynamiclib \
 	-install_name "$(COMPAT_INSTALL_NAME)" \
 	-current_version "$(BUILD_VERSION)" \
-	-compatibility_version "$(BUILD_VERSION)" \
+	-compatibility_version "$(COMPAT_ABI_VERSION)" \
 	-Wl,-dead_strip \
 	-lobjc
 

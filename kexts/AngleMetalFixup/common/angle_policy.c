@@ -10,8 +10,6 @@ const char kAngleDisabledFeaturesDefault[] =
 	"hasStencilAutoResolve:"
 	"allowRenderpassWithoutAttachment";
 
-const char kAngleEnabledFeaturesDefault[] = "hasEvents";
-
 static size_t cstr_len(const char *s) {
 	size_t n = 0;
 	while (s[n] != '\0')
