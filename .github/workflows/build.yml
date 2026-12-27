@@ -50,13 +50,17 @@ jobs:
               print(f"Metadata OK: {kdir.name} {ver}")
           EOF
 
-  build-macos:
-    name: Build, Analyze & Verify Kexts (macOS)
+  build-macos-arm64:
+    name: Build, Analyze & Verify Kexts (macOS arm64)
     runs-on: macos-15
     timeout-minutes: 20
-    permissions:
+    continue-on-error: true
+    permissions: &build-macos-permissions
       contents: read
-    steps:
+    outputs: &build-macos-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &build-macos-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,3 +91,36 @@ jobs:
             build/*/SHA256SUMS.txt
           retention-days: 14
           if-no-files-found: error
+
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  build-macos-intel:
+    name: Build, Analyze & Verify Kexts (macOS Intel fallback)
+    needs: build-macos-arm64
+    if: "!cancelled() && needs.build-macos-arm64.result != 'skipped' && needs.build-macos-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    permissions: *build-macos-permissions
+    outputs: *build-macos-outputs
+    steps: *build-macos-steps
+
+  build-macos:
+    name: Build, Analyze & Verify Kexts (macOS)
+    needs: [build-macos-arm64, build-macos-intel]
+    if: "!cancelled() && needs.build-macos-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify macOS build passed
+        if: needs.build-macos-arm64.outputs.passed != 'true' && needs.build-macos-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS kext build failed or could not acquire a hosted runner"
+          exit 1

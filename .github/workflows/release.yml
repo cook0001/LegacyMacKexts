@@ -29,16 +29,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Gate, Build, Verify, Attest & Publish Kext Release
+  release-arm64:
+    name: Gate, Build, Verify, Attest & Publish Kext Release (arm64)
     runs-on: macos-15
     timeout-minutes: 20
-    permissions:
+    continue-on-error: true
+    permissions: &release-permissions
       contents: write
       id-token: write
       attestations: write
       issues: read
-    steps:
+    outputs: &release-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &release-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -185,3 +189,36 @@ jobs:
 
           gh release create "$RELEASE_TAG" "${ARGS[@]}" \
             "$RELEASE_ZIP" "$DEBUG_ZIP" "$CHECKSUMS"
+
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  release-intel:
+    name: Gate, Build, Verify, Attest & Publish Kext Release (Intel fallback)
+    needs: release-arm64
+    if: "!cancelled() && needs.release-arm64.result != 'skipped' && needs.release-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    permissions: *release-permissions
+    outputs: *release-outputs
+    steps: *release-steps
+
+  release:
+    name: Gate, Build, Verify, Attest & Publish Kext Release
+    needs: [release-arm64, release-intel]
+    if: "!cancelled() && needs.release-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify macOS release passed
+        if: needs.release-arm64.outputs.passed != 'true' && needs.release-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS release failed or could not acquire a hosted runner"
+          exit 1
