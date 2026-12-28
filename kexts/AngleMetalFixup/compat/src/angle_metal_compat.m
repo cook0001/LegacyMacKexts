@@ -5,6 +5,7 @@
 #include "angle_policy.h"
 
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
 #include <objc/message.h>
 #include <objc/objc.h>
 #include <objc/runtime.h>
@@ -19,7 +20,7 @@
 #define AMF_STR(x) AMF_STR_INNER(x)
 
 #ifndef MODULE_VERSION
-#define MODULE_VERSION 0.1.1
+#define MODULE_VERSION 0.1.2
 #endif
 
 enum {
@@ -28,21 +29,108 @@ enum {
 	kMtlMathModeSafe = 0L,
 	kMtlMathModeFast = 2L,
 	kMtlMathFloatingPointFunctionsFast = 0L,
+	kCallerCacheShift = 7,
+	kCallerCacheSize = 1 << kCallerCacheShift,
+	kCallerCacheMask = kCallerCacheSize - 1,
 };
+
+// Packed 64-bit cache entry layout (used when caller_pc fits in a 48-bit user VA):
+//   bits  0..47 : caller_pc (non-zero 48-bit address)
+//   bits 48..62 : 15-bit unload epoch (1..0x7FFF, bumped on every dyld remove_image)
+//   bit  63     : allowed (1 = ANGLE/WebCore/Chromium caller, 0 = denied caller)
+#define kCallerPcMask   ((uint64_t)0x0000FFFFFFFFFFFFULL)
+#define kCallerTagMask  ((uint64_t)0x7FFFFFFFFFFFFFFFULL)
+#define kCallerAllowBit ((uint64_t)1ULL << 63)
+#define kCallerMaxEpoch ((uint64_t)0x7FFFULL)
 
 typedef BOOL (*SupportsFamilyMsgSendFn)(id, SEL, long);
 typedef void (*SetBoolMsgSendFn)(id, SEL, BOOL);
 typedef BOOL (*GetBoolMsgSendFn)(id, SEL);
+typedef const char *(*DyldImagePathFn)(const void *);
 
 static pthread_mutex_t g_install_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool g_installed = false;
 static atomic_bool g_debug_enabled = false;
 static atomic_uint_fast64_t g_promoted_calls = 0;
 static atomic_uint_fast64_t g_blocked_calls = 0;
+static atomic_uint_fast64_t g_unload_epoch = 1;
+static atomic_uint_fast64_t g_caller_cache[kCallerCacheSize];
+static DyldImagePathFn g_dyld_image_path_fn = NULL;
+static bool g_dyld_callbacks_initialized = false;
 
 static SEL g_orig_supports_family_sel = NULL;
 static SEL g_fast_math_getter_sel = NULL;
 static SEL g_fast_math_setter_sel = NULL;
+
+static void on_image_removed(const struct mach_header *mh, intptr_t vmaddr_slide) {
+	(void)mh;
+	(void)vmaddr_slide;
+	// Bump epoch before clearing slots so any concurrent miss lookup either aborts
+	// its store or tags it with a superseded epoch that readers will ignore.
+	atomic_fetch_add_explicit(&g_unload_epoch, 1, memory_order_acq_rel);
+	for (size_t i = 0; i < kCallerCacheSize; ++i)
+		atomic_store_explicit(&g_caller_cache[i], 0, memory_order_release);
+}
+
+static void init_dyld_lookup_locked(void) {
+	if (g_dyld_callbacks_initialized)
+		return;
+	g_dyld_callbacks_initialized = true;
+	// dyld_image_path_containing_address skips dladdr()'s expensive findClosestSymbol
+	// lookup; resolved dynamically so absent symbols fall back to dladdr().
+	void *sym = dlsym(RTLD_DEFAULT, "dyld_image_path_containing_address");
+	g_dyld_image_path_fn = (DyldImagePathFn)sym;
+	_dyld_register_func_for_remove_image(on_image_removed);
+}
+
+static const char *resolve_caller_image_path(const void *caller_pc) {
+	if (caller_pc == NULL)
+		return NULL;
+	DyldImagePathFn path_fn = g_dyld_image_path_fn;
+	if (path_fn != NULL)
+		return path_fn(caller_pc);
+	Dl_info info;
+	info.dli_fname = NULL;
+	return dladdr(caller_pc, &info) != 0 ? info.dli_fname : NULL;
+}
+
+static size_t caller_cache_slot(uint64_t pc_val) {
+	uint64_t h = pc_val * 11400714819323198485ULL;
+	return (size_t)((h >> (64 - kCallerCacheShift)) & kCallerCacheMask);
+}
+
+static bool is_angle_caller_cached(const void *caller_pc, const char **out_path_if_resolved) {
+	const uint64_t pc_val = (uint64_t)(uintptr_t)caller_pc;
+	if (pc_val != 0 && pc_val <= kCallerPcMask) {
+		const uint64_t epoch = atomic_load_explicit(&g_unload_epoch, memory_order_acquire);
+		if (epoch <= kCallerMaxEpoch) {
+			const size_t slot = caller_cache_slot(pc_val);
+			const uint64_t expected_tag = (epoch << 48) | pc_val;
+			const uint64_t entry = atomic_load_explicit(&g_caller_cache[slot], memory_order_relaxed);
+			if ((entry & kCallerTagMask) == expected_tag) {
+				if (out_path_if_resolved != NULL)
+					*out_path_if_resolved = NULL;
+				return (entry & kCallerAllowBit) != 0;
+			}
+
+			const char *image_path = resolve_caller_image_path(caller_pc);
+			const bool allowed = angle_is_angle_caller_image(image_path);
+			if (out_path_if_resolved != NULL)
+				*out_path_if_resolved = image_path;
+
+			if (atomic_load_explicit(&g_unload_epoch, memory_order_acquire) == epoch) {
+				const uint64_t packed = expected_tag | (allowed ? kCallerAllowBit : 0ULL);
+				atomic_store_explicit(&g_caller_cache[slot], packed, memory_order_release);
+			}
+			return allowed;
+		}
+	}
+
+	const char *image_path = resolve_caller_image_path(caller_pc);
+	if (out_path_if_resolved != NULL)
+		*out_path_if_resolved = image_path;
+	return angle_is_angle_caller_image(image_path);
+}
 
 static bool env_flag_enabled(const char *name) {
 	const char *val = getenv(name);
@@ -56,14 +144,23 @@ static void init_selectors_locked(void) {
 		g_fast_math_getter_sel = sel_registerName("fastMathEnabled");
 	if (g_fast_math_setter_sel == NULL)
 		g_fast_math_setter_sel = sel_registerName("setFastMathEnabled:");
+	init_dyld_lookup_locked();
 }
 
-static void log_family_decision(const char *cls_name, const char *caller_path, bool promoted) {
+static void log_family_decision(
+	const char *cls_name,
+	const void *caller_pc,
+	const char *resolved_path,
+	bool promoted
+) {
 	if (!atomic_load_explicit(&g_debug_enabled, memory_order_relaxed))
 		return;
 	atomic_uint_fast64_t *counter = promoted ? &g_promoted_calls : &g_blocked_calls;
 	const uint64_t n = atomic_fetch_add_explicit(counter, 1, memory_order_relaxed) + 1;
 	if (angle_should_log_milestone(n)) {
+		const char *caller_path = resolved_path != NULL
+			? resolved_path
+			: resolve_caller_image_path(caller_pc);
 		fprintf(
 			stderr,
 			"[AngleMetalCompat] supportsFamily:Mac2 %s #%llu device=%s caller=%s\n",
@@ -94,15 +191,10 @@ static BOOL angle_supports_family(id self, SEL _cmd, long family) {
 	if (kind == ANGLE_DEVICE_OTHER)
 		return NO;
 
-	Dl_info info;
-	info.dli_fname = NULL;
-	if (dladdr(caller_pc, &info) != 0 && angle_is_angle_caller_image(info.dli_fname)) {
-		log_family_decision(cls_name, info.dli_fname, true);
-		return YES;
-	}
-
-	log_family_decision(cls_name, info.dli_fname, false);
-	return NO;
+	const char *resolved_path = NULL;
+	const bool allowed = is_angle_caller_cached(caller_pc, &resolved_path);
+	log_family_decision(cls_name, caller_pc, resolved_path, allowed);
+	return allowed ? YES : NO;
 }
 
 static void angle_set_math_mode(id self, SEL _cmd, long mode) {

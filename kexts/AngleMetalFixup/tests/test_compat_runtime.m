@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,12 +119,33 @@ static BOOL direct_self_query(id device, long family) {
 	return keep;
 }
 
+typedef struct ThreadProbeArgs {
+	id dev_intel;
+	id dev_kepler;
+	ProbeFn p_angle;
+	ProbeFn p_chrome;
+	ProbeFn p_xul;
+	ProbeFn p_webgpu;
+	int iterations;
+} ThreadProbeArgs;
+
+static void *thread_probe_worker(void *arg) {
+	const ThreadProbeArgs *a = (const ThreadProbeArgs *)arg;
+	for (int i = 0; i < a->iterations; ++i) {
+		assert(a->p_angle(a->dev_intel, kFamilyMac2) == YES);
+		assert(a->p_chrome(a->dev_kepler, kFamilyMac2) == YES);
+		assert(a->p_xul(a->dev_intel, kFamilyMac2) == NO);
+		assert(a->p_webgpu(a->dev_kepler, kFamilyMac2) == NO);
+	}
+	return NULL;
+}
+
 int main(int argc, char **argv) {
 	assert(argc == 2);
 	const char *callers_dir = argv[1];
 
 	// 1. Version and constructor gating for non-browser process ("test_compat_runtime").
-	assert(strcmp(angle_metal_compat_version(), "0.1.1") == 0);
+	assert(strcmp(angle_metal_compat_version(), "0.1.2") == 0);
 	assert(!angle_metal_compat_is_installed());
 	assert(getenv("ANGLE_FEATURE_OVERRIDES_DISABLED") == NULL);
 	assert(getenv("ANGLE_FEATURE_OVERRIDES_ENABLED") == NULL);
@@ -245,6 +267,35 @@ int main(int argc, char **argv) {
 	[native_opts setMathFloatingPointFunctions:1L];
 	assert([native_opts mathMode] == 1L);
 	assert([native_opts mathFloatingPointFunctions] == 1L);
+
+	// 8. Hot-path cache stability under multi-threaded concurrency and dyld image unloads.
+	ThreadProbeArgs worker_args = {
+		.dev_intel = dev_intel,
+		.dev_kepler = dev_kepler,
+		.p_angle = p_angle,
+		.p_chrome = p_chrome,
+		.p_xul = p_xul,
+		.p_webgpu = p_webgpu,
+		.iterations = 25000,
+	};
+	pthread_t threads[4];
+	for (size_t t = 0; t < 4; ++t)
+		assert(pthread_create(&threads[t], NULL, thread_probe_worker, &worker_args) == 0);
+	for (size_t t = 0; t < 4; ++t)
+		assert(pthread_join(threads[t], NULL) == 0);
+
+	// Unload and reload caller images to verify _dyld_register_func_for_remove_image
+	// invalidates cached PCs cleanly across dlclose/dlopen cycles.
+	dlclose(h_angle);
+	dlclose(h_xul);
+	h_angle = NULL;
+	h_xul = NULL;
+	p_angle = load_probe(callers_dir, "libANGLE-shared.dylib", &h_angle);
+	p_xul = load_probe(callers_dir, "XUL", &h_xul);
+	assert(p_angle(dev_intel, kFamilyMac2) == YES);
+	assert(p_angle(dev_kepler, kFamilyMac2) == YES);
+	assert(p_xul(dev_intel, kFamilyMac2) == NO);
+	assert(p_xul(dev_kepler, kFamilyMac2) == NO);
 
 	[dev_intel release];
 	[dev_kepler release];
