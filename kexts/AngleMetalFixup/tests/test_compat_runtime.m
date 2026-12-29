@@ -145,7 +145,7 @@ int main(int argc, char **argv) {
 	const char *callers_dir = argv[1];
 
 	// 1. Version and constructor gating for non-browser process ("test_compat_runtime").
-	assert(strcmp(angle_metal_compat_version(), "0.1.2") == 0);
+	assert(strcmp(angle_metal_compat_version(), "0.1.3") == 0);
 	assert(!angle_metal_compat_is_installed());
 	assert(getenv("ANGLE_FEATURE_OVERRIDES_DISABLED") == NULL);
 	assert(getenv("ANGLE_FEATURE_OVERRIDES_ENABLED") == NULL);

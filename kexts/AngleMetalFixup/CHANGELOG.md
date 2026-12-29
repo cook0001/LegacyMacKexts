@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- Enforce fail-closed runtime platform gating inside `AngleMetalFixup.kext` before registering the Lilu kernel patcher callback (and re-verified inside `onPatcherLoad`): refuses to install `_mac_iokit_check_get_property` on any Apple T2 hardware (detected via `IODeviceTree` `bridge-model`, all 16 T2 board-IDs, and all 16 T2 SMBIOS models) or any SMBIOS model outside ANGLE's pre-2016 blacklist.
+- Add shared C11 policy predicates (`angle_is_t2_model`, `angle_is_t2_board_id`, `angle_is_smbios_blacklisted`, `angle_should_activate_kernel_hook`) and unit tests covering all 16 T2 models/board-IDs, spoofed SMBIOS combinations, and malformed inputs.
+
 ## 0.1.2
 
 - Cache per-call-site caller image classification in `libAngleMetalCompat.dylib` using a lock-free direct-mapped `caller_pc` table invalidated on dyld image removal (`_dyld_register_func_for_remove_image`), eliminating per-draw-call `dladdr()` / `findClosestSymbol` overhead in Safari WebGL.

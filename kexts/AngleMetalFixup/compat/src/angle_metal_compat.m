@@ -20,7 +20,7 @@
 #define AMF_STR(x) AMF_STR_INNER(x)
 
 #ifndef MODULE_VERSION
-#define MODULE_VERSION 0.1.2
+#define MODULE_VERSION 0.1.3
 #endif
 
 enum {

@@ -186,7 +186,7 @@ $(1)_KEXT_OBJS := \
 	$$($(1)_OBJ)/kext_angle_policy.o \
 	$$($(1)_OBJ)/kext_plugin_start.o
 
-$$($(1)_OBJ)/kext_plugin_entry.o: kext/src/plugin_entry.cpp kext/src/angle_hooks.hpp $(VERSION_STAMP)
+$$($(1)_OBJ)/kext_plugin_entry.o: kext/src/plugin_entry.cpp kext/src/angle_hooks.hpp common/angle_policy.h $(VERSION_STAMP)
 	@mkdir -p "$$(dir $$@)"
 	"$(CXX)" $(KEXT_CXXFLAGS) $(KEXT_FRAME_FLAGS) $$($(1)_OPT) -c "$$<" -o "$$@"
 

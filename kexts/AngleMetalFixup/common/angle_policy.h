@@ -45,6 +45,22 @@ AngleDeviceKind angle_classify_device_class(const char *objc_class_name);
 // Power-of-10 / initial milestone throttle for debug diagnostics.
 bool angle_should_log_milestone(uint64_t count);
 
+// Returns true if model matches any Apple T2 Mac SMBIOS identifier.
+bool angle_is_t2_model(const char *model);
+
+// Returns true if board_id matches any Apple T2 Mac board-id.
+bool angle_is_t2_board_id(const char *board_id);
+
+// Returns true if model falls strictly below ANGLE's pre-2016 Metal cutoff.
+// Fails closed (false) on NULL, empty, malformed, T2, MacPro, or 2016+ models.
+bool angle_is_smbios_blacklisted(const char *model);
+
+// Kernel startup gate: returns true only on non-T2 hardware without a T2
+// bridge-model property whose SMBIOS model is blacklisted by ANGLE.
+bool angle_should_activate_kernel_hook(const char *model,
+                                       const char *board_id,
+                                       bool has_bridge_model);
+
 #ifdef __cplusplus
 }
 #endif

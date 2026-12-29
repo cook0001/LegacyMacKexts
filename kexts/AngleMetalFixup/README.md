@@ -6,7 +6,7 @@ Standalone Lilu kernel extension, compiled userspace Metal compatibility library
 
 This project replaces in-memory `cs_validate_page` machine-code caves with three separated components sharing a single C11 policy module (`common/angle_policy.{h,c}`):
 
-1. `AngleMetalFixup.kext` (`kext/`): Lilu plugin that routes `_mac_iokit_check_get_property` to return `EPERM` when matched browser processes query `IOPlatformExpertDevice:model`, preventing ANGLE's pre-2016 SMBIOS blacklist from disabling Metal.
+1. `AngleMetalFixup.kext` (`kext/`): Lilu plugin that routes `_mac_iokit_check_get_property` to return `EPERM` when matched browser processes query `IOPlatformExpertDevice:model`, preventing ANGLE's pre-2016 SMBIOS blacklist from disabling Metal. Stays completely dormant (installs no kernel hooks) on Apple T2 hardware (`bridge-model`, T2 board-IDs, and T2 SMBIOS models) and on any non-blacklisted 2016+ or unrecognized SMBIOS model.
 2. `libAngleMetalCompat.dylib` (`compat/`): Compiled Objective-C/C userspace library linking only `libobjc.A.dylib` and `libSystem.B.dylib`. Installed at a sandbox-readable system path (`/System/Library/PrivateFrameworks/libAngleMetalCompat.dylib` by default) and loaded lazily via `LC_LOAD_WEAK_DYLIB` from target `MTLGPUFamilyMac1` Metal drivers.
    - No-ops immediately outside matched browser renderer/GPU processes (`WindowServer`, `Safari` UI, `Google Chrome` main process, and system daemons are untouched).
    - Sets default `ANGLE_FEATURE_OVERRIDES_DISABLED` with `overwrite = 0` so user environment overrides take precedence, without forcing `ANGLE_FEATURE_OVERRIDES_ENABLED`.

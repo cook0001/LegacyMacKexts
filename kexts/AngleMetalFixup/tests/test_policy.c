@@ -191,6 +191,69 @@ static void test_milestones(void) {
 	assert(!angle_should_log_milestone(UINT64_MAX));
 }
 
+static void test_t2_and_smbios_kernel_gate(void) {
+	const char *t2_models[] = {
+		"MacBookAir8,1", "MacBookAir8,2", "MacBookAir9,1",
+		"MacBookPro15,1", "MacBookPro15,2", "MacBookPro15,3", "MacBookPro15,4",
+		"MacBookPro16,1", "MacBookPro16,2", "MacBookPro16,3", "MacBookPro16,4",
+		"MacPro7,1", "Macmini8,1", "iMac20,1", "iMac20,2", "iMacPro1,1",
+	};
+	const char *t2_boards[] = {
+		"Mac-827FAC58A8FDFA22", "Mac-226CB3C6A851A671", "Mac-0CFF9C7C2B63DF8D",
+		"Mac-937A206F2EE63C01", "Mac-827FB448E656EC26", "Mac-1E7E29AD0135F9BC",
+		"Mac-53FDB3D8DB8CA971", "Mac-E1008331FDC96864", "Mac-5F9802EFE386AA28",
+		"Mac-E7203C0F68AA0004", "Mac-A61BADE1FDAD7B05", "Mac-27AD2F918AE68F61",
+		"Mac-7BA5B2DFE22DDD8C", "Mac-CFF7D910A743CAAF", "Mac-AF89B6D9451A490B",
+		"Mac-7BA5B2D9E42DDD94",
+	};
+
+	for (size_t i = 0; i < sizeof(t2_models) / sizeof(t2_models[0]); ++i) {
+		assert(angle_is_t2_model(t2_models[i]));
+		assert(!angle_is_smbios_blacklisted(t2_models[i]));
+		assert(!angle_should_activate_kernel_hook(t2_models[i], "Mac-2BD1B31983FE1663", false));
+	}
+	for (size_t i = 0; i < sizeof(t2_boards) / sizeof(t2_boards[0]); ++i) {
+		assert(angle_is_t2_board_id(t2_boards[i]));
+		// Even with a spoofed pre-2016 SMBIOS model, a T2 board-id must refuse activation.
+		assert(!angle_should_activate_kernel_hook("MacBookPro11,3", t2_boards[i], false));
+	}
+
+	// Physical bridge-model property must refuse activation even if both model and board-id are spoofed.
+	assert(!angle_should_activate_kernel_hook("MacBookPro11,3", "Mac-2BD1B31983FE1663", true));
+
+	// Pre-2016 non-T2 Macs below ANGLE's cutoff must activate.
+	const char *blacklisted[] = {
+		"MacBookAir5,2", "MacBookAir6,2", "MacBookAir7,2",
+		"MacBookPro9,2", "MacBookPro10,1", "MacBookPro11,3", "MacBookPro12,1",
+		"MacBook8,1",
+		"Macmini6,2", "Macmini7,1",
+		"iMac13,2", "iMac14,2", "iMac15,1", "iMac16,2",
+	};
+	for (size_t i = 0; i < sizeof(blacklisted) / sizeof(blacklisted[0]); ++i) {
+		assert(!angle_is_t2_model(blacklisted[i]));
+		assert(angle_is_smbios_blacklisted(blacklisted[i]));
+		assert(angle_should_activate_kernel_hook(blacklisted[i], "Mac-2BD1B31983FE1663", false));
+	}
+
+	// 2016+ models, MacPro, and malformed/NULL inputs must fail closed.
+	const char *not_blacklisted[] = {
+		NULL, "", "MacBookPro", "MacBookPro11", "MacBookPro11,", "MacBookPro,3",
+		"MacBookPro11,3x", "MacBookPro99999999,1", "VeryLongModelPrefixName1,1",
+		"MacBookAir8,1", "MacBookPro13,1", "MacBookPro14,3", "MacBook9,1",
+		"Macmini8,1", "iMac17,1", "iMac19,1", "iMacPro1,1",
+		"MacPro5,1", "MacPro6,1", "MacPro7,1",
+	};
+	for (size_t i = 0; i < sizeof(not_blacklisted) / sizeof(not_blacklisted[0]); ++i) {
+		assert(!angle_is_smbios_blacklisted(not_blacklisted[i]));
+		assert(!angle_should_activate_kernel_hook(not_blacklisted[i], "Mac-2BD1B31983FE1663", false));
+	}
+
+	assert(!angle_is_t2_model(NULL));
+	assert(!angle_is_t2_model(""));
+	assert(!angle_is_t2_board_id(NULL));
+	assert(!angle_is_t2_board_id(""));
+}
+
 int main(void) {
 	test_path_basename();
 	test_smbios_gated_processes();
@@ -198,6 +261,7 @@ int main(void) {
 	test_angle_caller_images();
 	test_device_classification();
 	test_milestones();
+	test_t2_and_smbios_kernel_gate();
 	puts("test_policy passed.");
 	return 0;
 }

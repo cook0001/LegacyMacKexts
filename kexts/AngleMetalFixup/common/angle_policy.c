@@ -218,3 +218,140 @@ bool angle_should_log_milestone(uint64_t count) {
 	}
 	return false;
 }
+
+bool angle_is_t2_model(const char *model) {
+	if (model == NULL || model[0] == '\0')
+		return false;
+
+	static const char *const kT2Models[] = {
+		"MacBookAir8,1",
+		"MacBookAir8,2",
+		"MacBookAir9,1",
+		"MacBookPro15,1",
+		"MacBookPro15,2",
+		"MacBookPro15,3",
+		"MacBookPro15,4",
+		"MacBookPro16,1",
+		"MacBookPro16,2",
+		"MacBookPro16,3",
+		"MacBookPro16,4",
+		"MacPro7,1",
+		"Macmini8,1",
+		"iMac20,1",
+		"iMac20,2",
+		"iMacPro1,1",
+	};
+	return matches_any_exact(model, kT2Models, sizeof(kT2Models) / sizeof(kT2Models[0]));
+}
+
+bool angle_is_t2_board_id(const char *board_id) {
+	if (board_id == NULL || board_id[0] == '\0')
+		return false;
+
+	static const char *const kT2BoardIds[] = {
+		"Mac-827FAC58A8FDFA22", // MacBookAir8,1
+		"Mac-226CB3C6A851A671", // MacBookAir8,2
+		"Mac-0CFF9C7C2B63DF8D", // MacBookAir9,1
+		"Mac-937A206F2EE63C01", // MacBookPro15,1
+		"Mac-827FB448E656EC26", // MacBookPro15,2
+		"Mac-1E7E29AD0135F9BC", // MacBookPro15,3
+		"Mac-53FDB3D8DB8CA971", // MacBookPro15,4
+		"Mac-E1008331FDC96864", // MacBookPro16,1
+		"Mac-5F9802EFE386AA28", // MacBookPro16,2
+		"Mac-E7203C0F68AA0004", // MacBookPro16,3
+		"Mac-A61BADE1FDAD7B05", // MacBookPro16,4
+		"Mac-27AD2F918AE68F61", // MacPro7,1
+		"Mac-7BA5B2DFE22DDD8C", // Macmini8,1
+		"Mac-CFF7D910A743CAAF", // iMac20,1
+		"Mac-AF89B6D9451A490B", // iMac20,2
+		"Mac-7BA5B2D9E42DDD94", // iMacPro1,1
+	};
+	return matches_any_exact(board_id, kT2BoardIds, sizeof(kT2BoardIds) / sizeof(kT2BoardIds[0]));
+}
+
+static bool is_ascii_alpha(char c) {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static bool parse_u32_digits(const char **cursor, uint32_t *out) {
+	const char *p = *cursor;
+	if (*p < '0' || *p > '9')
+		return false;
+	uint32_t val = 0;
+	while (*p >= '0' && *p <= '9') {
+		uint32_t digit = (uint32_t)(*p - '0');
+		if (val > 9999U)
+			return false;
+		val = val * 10U + digit;
+		++p;
+	}
+	*cursor = p;
+	*out = val;
+	return true;
+}
+
+bool angle_is_smbios_blacklisted(const char *model) {
+	if (model == NULL || model[0] == '\0')
+		return false;
+	if (angle_is_t2_model(model))
+		return false;
+
+	const char *p = model;
+	char prefix[16];
+	size_t plen = 0;
+	while (is_ascii_alpha(*p)) {
+		if (plen + 1 >= sizeof(prefix))
+			return false;
+		prefix[plen++] = *p++;
+	}
+	prefix[plen] = '\0';
+	if (plen == 0)
+		return false;
+
+	uint32_t major = 0;
+	uint32_t minor = 0;
+	if (!parse_u32_digits(&p, &major))
+		return false;
+	if (*p != ',')
+		return false;
+	++p;
+	if (!parse_u32_digits(&p, &minor))
+		return false;
+	if (*p != '\0')
+		return false;
+
+	typedef struct {
+		const char *family;
+		uint32_t min_major;
+		uint32_t min_minor;
+	} AngleMinModel;
+
+	static const AngleMinModel kMinModels[] = {
+		{ "MacBookAir", 8U,  1U },
+		{ "MacBookPro", 13U, 1U },
+		{ "MacBook",    9U,  1U },
+		{ "Macmini",    8U,  1U },
+		{ "iMac",       17U, 1U },
+		{ "iMacPro",    1U,  1U },
+	};
+
+	for (size_t i = 0; i < sizeof(kMinModels) / sizeof(kMinModels[0]); ++i) {
+		if (cstr_eq(prefix, kMinModels[i].family)) {
+			return (major < kMinModels[i].min_major) ||
+			       (major == kMinModels[i].min_major && minor < kMinModels[i].min_minor);
+		}
+	}
+	return false;
+}
+
+bool angle_should_activate_kernel_hook(const char *model,
+                                       const char *board_id,
+                                       bool has_bridge_model) {
+	if (has_bridge_model)
+		return false;
+	if (angle_is_t2_model(model))
+		return false;
+	if (angle_is_t2_board_id(board_id))
+		return false;
+	return angle_is_smbios_blacklisted(model);
+}
