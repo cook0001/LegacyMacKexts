@@ -27,6 +27,17 @@ Every other process sees the real hardware `hw.model`, native SMBIOS, and native
 - `-airplay-allow-t2`: Allow activation on T2 Macs (`Macmini8,1`) when no other kext owns the `hw.model` sysctl route.
 - `airplay-model=<Model>`: Override the spoofed model string returned to AirPlay Receiver processes (e.g., `airplay-model=MacBookPro16,1`).
 
+## Diagnostics
+
+After booting, inspect the published IORegistry status on `IOResources`:
+
+```bash
+ioreg -rn IOResources -d 1 | grep -i AirPlayFixup
+ioreg -rn AirPlayFixup -d 1
+```
+
+`org.legacymackexts.AirPlayFixup` reports `status`, `stage`, `dt-model`, `lilu-model`, `host-model`, `spoof-model`, `bridge-detected`, `sysctl-root-match`, `oid-source`, `hw-node-found`, `oid-found`, `oid-handler-found`, `route-mode`, `route-error`, and `hook-active`.
+
 ## Building and Testing
 
 From the repository root:

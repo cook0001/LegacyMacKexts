@@ -116,6 +116,17 @@ void testModelValidation() {
 	EXPECT_FALSE(airplay::isValidSpoofModel("VeryLongMacModelNameExceeding31Chars1,1"));
 }
 
+void testHostModelSelection() {
+	EXPECT_STREQ(airplay::selectHostModel("MacBookPro14,3", "MacBookPro14,3"), "MacBookPro14,3");
+	EXPECT_STREQ(airplay::selectHostModel("MacBookPro14,3", ""), "MacBookPro14,3");
+	EXPECT_STREQ(airplay::selectHostModel("MacBookPro14,3", nullptr), "MacBookPro14,3");
+	EXPECT_STREQ(airplay::selectHostModel("MacBookPro14,3", "CorruptedModel"), "MacBookPro14,3");
+	EXPECT_STREQ(airplay::selectHostModel("", "MacBookPro14,3"), "MacBookPro14,3");
+	EXPECT_STREQ(airplay::selectHostModel(nullptr, "MacBookPro14,3"), "MacBookPro14,3");
+	EXPECT_STREQ(airplay::selectHostModel(nullptr, nullptr), "");
+	EXPECT_STREQ(airplay::selectHostModel("", ""), "");
+}
+
 void testMilestoneLogging() {
 	EXPECT_FALSE(airplay::shouldLogMilestone(0));
 	for (uint64_t i = 1; i <= 10; ++i)
@@ -138,6 +149,7 @@ int main() {
 	testUnsupportedOrAlreadySupportedModelsStayDormant();
 	testProcessAllowlist();
 	testModelValidation();
+	testHostModelSelection();
 	testMilestoneLogging();
 
 	if (failures != 0) {

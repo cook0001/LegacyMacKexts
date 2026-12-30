@@ -15,6 +15,10 @@ bool isValidSpoofModel(const char *model) noexcept;
 bool isAirPlayReceiverProcess(const char *procName) noexcept;
 bool isT2ModelIdentifier(const char *model) noexcept;
 
+// Prefers the IODeviceTree root model string (the source of hw.model) and falls
+// back to Lilu's BaseDeviceInfo modelIdentifier when the DeviceTree value is empty.
+const char *selectHostModel(const char *dtModel, const char *liluModel) noexcept;
+
 // Returns the form-factor-matched supported model string for a blocklisted Mac,
 // or nullptr if the host model should remain untouched (already supported,
 // unknown, or T2 without allowT2).

@@ -15,8 +15,20 @@ struct Config {
 	bool debugEnabled;
 };
 
+struct HookDiagnostics {
+	const char *status;
+	const char *oidSource;
+	const char *routeMode;
+	bool sysctlRootMatch;
+	bool hwNodeFound;
+	bool oidFound;
+	bool oidHandlerFound;
+	int32_t routeError;
+	bool hookInstalled;
+};
+
 void configure(const Config &cfg) noexcept;
-bool hookHwModelSysctl(KernelPatcher &patcher);
+bool hookHwModelSysctl(KernelPatcher &patcher, HookDiagnostics *outDiag = nullptr);
 
 } // namespace airplay
 

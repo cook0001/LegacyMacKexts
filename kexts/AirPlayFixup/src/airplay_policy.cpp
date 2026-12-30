@@ -183,6 +183,14 @@ bool isT2ModelIdentifier(const char *model) noexcept {
 	return false;
 }
 
+const char *selectHostModel(const char *dtModel, const char *liluModel) noexcept {
+	if (dtModel != nullptr && dtModel[0] != '\0')
+		return dtModel;
+	if (liluModel != nullptr && liluModel[0] != '\0')
+		return liluModel;
+	return "";
+}
+
 const char *resolveSpoofModel(const char *realModel, bool hasBridgeModel, bool allowT2) noexcept {
 	if (realModel == nullptr || realModel[0] == '\0')
 		return nullptr;
