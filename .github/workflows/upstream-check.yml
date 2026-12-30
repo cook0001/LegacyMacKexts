@@ -1,0 +1,129 @@
+name: Upstream SDK Compatibility
+
+on:
+  schedule:
+    - cron: "43 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: upstream-check
+  cancel-in-progress: false
+
+jobs:
+  upstream-arm64:
+    name: Build All Kexts Against Latest Lilu & MacKernelSDK (arm64)
+    runs-on: macos-15
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions: &upstream-permissions
+      contents: read
+    outputs: &upstream-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &upstream-steps
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve latest upstream Lilu release and MacKernelSDK HEAD
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PINNED_LILU="$(awk -F':= *' '/^LILU_VERSION[[:space:]]*:=/ {print $2}' Makefile)"
+          PINNED_SDK="$(awk -F':= *' '/^MACKERNELSDK_COMMIT[[:space:]]*:=/ {print $2}' Makefile)"
+
+          LATEST_LILU="$(gh release view --repo acidanthera/Lilu --json tagName --jq '.tagName')"
+          export LATEST_LILU
+          LATEST_LILU_DIGEST="$(gh release view "$LATEST_LILU" --repo acidanthera/Lilu --json assets \
+            --jq '.assets[] | select(.name == ("Lilu-" + env.LATEST_LILU + "-DEBUG.zip")) | .digest // ""')"
+          LATEST_LILU_SHA256="${LATEST_LILU_DIGEST#sha256:}"
+          LATEST_SDK="$(git ls-remote https://github.com/acidanthera/MacKernelSDK.git HEAD | awk '{print $1}')"
+
+          {
+            echo "pinned_lilu=$PINNED_LILU"
+            echo "pinned_sdk=$PINNED_SDK"
+            echo "latest_lilu=$LATEST_LILU"
+            echo "latest_lilu_sha256=$LATEST_LILU_SHA256"
+            echo "latest_sdk=$LATEST_SDK"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Upstream SDK Compatibility Check"
+            echo ""
+            echo "| Dependency | Pinned in Makefile | Upstream Latest | Status |"
+            echo "| --- | --- | --- | --- |"
+            if [ "$PINNED_LILU" = "$LATEST_LILU" ]; then
+              echo "| Lilu | \`$PINNED_LILU\` | \`$LATEST_LILU\` | Up to date |"
+            else
+              echo "| Lilu | \`$PINNED_LILU\` | \`$LATEST_LILU\` | Update available |"
+            fi
+            if [ "$PINNED_SDK" = "$LATEST_SDK" ]; then
+              echo "| MacKernelSDK | \`${PINNED_SDK:0:12}\` | \`${LATEST_SDK:0:12}\` | Up to date |"
+            else
+              echo "| MacKernelSDK | \`${PINNED_SDK:0:12}\` | \`${LATEST_SDK:0:12}\` | New commits on HEAD |"
+            fi
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fetch latest upstream Lilu and MacKernelSDK
+        env:
+          LATEST_LILU: ${{ steps.upstream.outputs.latest_lilu }}
+          LATEST_LILU_SHA256: ${{ steps.upstream.outputs.latest_lilu_sha256 }}
+          LATEST_SDK: ${{ steps.upstream.outputs.latest_sdk }}
+        run: |
+          set -euo pipefail
+          rm -rf third_party/MacKernelSDK third_party/Lilu.kext
+          make deps \
+            LILU_VERSION="$LATEST_LILU" \
+            LILU_SHA256="$LATEST_LILU_SHA256" \
+            MACKERNELSDK_COMMIT="$LATEST_SDK"
+
+      - name: Build, test, analyze, and verify all kexts against upstream SDKs
+        env:
+          BUILD_TAG: upstream-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          make clean
+          make test
+          make analyze
+          python3 -W error -m unittest discover -s tests -v
+          make BUILD_TAG="$BUILD_TAG" all
+          make BUILD_TAG="$BUILD_TAG" verify
+
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  upstream-intel:
+    name: Build All Kexts Against Latest Lilu & MacKernelSDK (Intel fallback)
+    needs: upstream-arm64
+    if: "!cancelled() && needs.upstream-arm64.result != 'skipped' && needs.upstream-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    permissions: *upstream-permissions
+    outputs: *upstream-outputs
+    steps: *upstream-steps
+
+  upstream:
+    name: Build All Kexts Against Latest Lilu & MacKernelSDK
+    needs: [upstream-arm64, upstream-intel]
+    if: "!cancelled() && needs.upstream-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify macOS upstream compatibility check passed
+        if: needs.upstream-arm64.outputs.passed != 'true' && needs.upstream-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS upstream SDK compatibility check failed or could not acquire a hosted runner"
+          exit 1
