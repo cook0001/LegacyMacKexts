@@ -3,6 +3,7 @@
 
 #include "angle_metal_compat.h"
 #include "angle_policy.h"
+#include "angle_shader.h"
 
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -20,7 +21,7 @@
 #define AMF_STR(x) AMF_STR_INNER(x)
 
 #ifndef MODULE_VERSION
-#define MODULE_VERSION 0.1.3
+#define MODULE_VERSION 0.1.4
 #endif
 
 enum {
@@ -29,10 +30,18 @@ enum {
 	kMtlMathModeSafe = 0L,
 	kMtlMathModeFast = 2L,
 	kMtlMathFloatingPointFunctionsFast = 0L,
+	kNsUtf8StringEncoding = 4UL,
 	kCallerCacheShift = 7,
 	kCallerCacheSize = 1 << kCallerCacheShift,
 	kCallerCacheMask = kCallerCacheSize - 1,
 };
+
+// Matches Metal's 24-byte MTLSize struct ({?=QQQ} on x86_64).
+typedef struct AngleMTLSize {
+	uint64_t width;
+	uint64_t height;
+	uint64_t depth;
+} AngleMTLSize;
 
 // Packed 64-bit cache entry layout (used when caller_pc fits in a 48-bit user VA):
 //   bits  0..47 : caller_pc (non-zero 48-bit address)
@@ -46,6 +55,12 @@ enum {
 typedef BOOL (*SupportsFamilyMsgSendFn)(id, SEL, long);
 typedef void (*SetBoolMsgSendFn)(id, SEL, BOOL);
 typedef BOOL (*GetBoolMsgSendFn)(id, SEL);
+typedef id (*NewLibrarySyncMsgSendFn)(id, SEL, id, id, id *);
+typedef void (*NewLibraryAsyncMsgSendFn)(id, SEL, id, id, id);
+typedef const char *(*Utf8StringMsgSendFn)(id, SEL);
+typedef id (*AllocMsgSendFn)(Class, SEL);
+typedef id (*InitWithBytesMsgSendFn)(id, SEL, const void *, unsigned long, unsigned long);
+typedef void (*ReleaseMsgSendFn)(id, SEL);
 typedef const char *(*DyldImagePathFn)(const void *);
 
 static pthread_mutex_t g_install_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -53,14 +68,21 @@ static atomic_bool g_installed = false;
 static atomic_bool g_debug_enabled = false;
 static atomic_uint_fast64_t g_promoted_calls = 0;
 static atomic_uint_fast64_t g_blocked_calls = 0;
+static atomic_uint_fast64_t g_rewritten_shaders = 0;
 static atomic_uint_fast64_t g_unload_epoch = 1;
 static atomic_uint_fast64_t g_caller_cache[kCallerCacheSize];
 static DyldImagePathFn g_dyld_image_path_fn = NULL;
 static bool g_dyld_callbacks_initialized = false;
 
 static SEL g_orig_supports_family_sel = NULL;
+static SEL g_orig_new_lib_sync_sel = NULL;
+static SEL g_orig_new_lib_async_sel = NULL;
 static SEL g_fast_math_getter_sel = NULL;
 static SEL g_fast_math_setter_sel = NULL;
+static SEL g_utf8_string_sel = NULL;
+static SEL g_alloc_sel = NULL;
+static SEL g_init_bytes_sel = NULL;
+static SEL g_release_sel = NULL;
 
 static void on_image_removed(const struct mach_header *mh, intptr_t vmaddr_slide) {
 	(void)mh;
@@ -140,10 +162,22 @@ static bool env_flag_enabled(const char *name) {
 static void init_selectors_locked(void) {
 	if (g_orig_supports_family_sel == NULL)
 		g_orig_supports_family_sel = sel_registerName("_amf_orig_supportsFamily:");
+	if (g_orig_new_lib_sync_sel == NULL)
+		g_orig_new_lib_sync_sel = sel_registerName("_amf_orig_newLibraryWithSource:options:error:");
+	if (g_orig_new_lib_async_sel == NULL)
+		g_orig_new_lib_async_sel = sel_registerName("_amf_orig_newLibraryWithSource:options:completionHandler:");
 	if (g_fast_math_getter_sel == NULL)
 		g_fast_math_getter_sel = sel_registerName("fastMathEnabled");
 	if (g_fast_math_setter_sel == NULL)
 		g_fast_math_setter_sel = sel_registerName("setFastMathEnabled:");
+	if (g_utf8_string_sel == NULL)
+		g_utf8_string_sel = sel_registerName("UTF8String");
+	if (g_alloc_sel == NULL)
+		g_alloc_sel = sel_registerName("alloc");
+	if (g_init_bytes_sel == NULL)
+		g_init_bytes_sel = sel_registerName("initWithBytes:length:encoding:");
+	if (g_release_sel == NULL)
+		g_release_sel = sel_registerName("release");
 	init_dyld_lookup_locked();
 }
 
@@ -168,6 +202,22 @@ static void log_family_decision(
 			(unsigned long long)n,
 			cls_name != NULL ? cls_name : "(null)",
 			caller_path != NULL ? angle_path_basename(caller_path) : "(unknown)"
+		);
+	}
+}
+
+static void log_shader_rewrite(const char *cls_name, unsigned int applied_flags, bool async_call) {
+	if (!atomic_load_explicit(&g_debug_enabled, memory_order_relaxed))
+		return;
+	const uint64_t n = atomic_fetch_add_explicit(&g_rewritten_shaders, 1, memory_order_relaxed) + 1;
+	if (angle_should_log_milestone(n)) {
+		fprintf(
+			stderr,
+			"[AngleMetalCompat] rewriteShader(%s) #%llu device=%s flags=0x%x\n",
+			async_call ? "async" : "sync",
+			(unsigned long long)n,
+			cls_name != NULL ? cls_name : "(null)",
+			applied_flags
 		);
 	}
 }
@@ -197,6 +247,116 @@ static BOOL angle_supports_family(id self, SEL _cmd, long family) {
 	return allowed ? YES : NO;
 }
 
+static unsigned int shader_rewrite_flags_for_device(id self, const char **out_cls_name) {
+	const char *cls_name = object_getClassName(self);
+	if (out_cls_name != NULL)
+		*out_cls_name = cls_name;
+
+	const AngleDeviceKind kind = angle_classify_device_class(cls_name);
+	if (kind == ANGLE_DEVICE_OTHER)
+		return ANGLE_SHADER_REWRITE_NONE;
+
+	// Only apply legacy compiler workarounds on Mac1 devices that do NOT natively
+	// support MTLGPUFamilyMac2 (leaves Skylake+ Intel, AMD, and Apple Silicon untouched).
+	SupportsFamilyMsgSendFn call_orig = (SupportsFamilyMsgSendFn)objc_msgSend;
+	if (call_orig(self, g_orig_supports_family_sel, kMtlGpuFamilyMac2))
+		return ANGLE_SHADER_REWRITE_NONE;
+	if (!call_orig(self, g_orig_supports_family_sel, kMtlGpuFamilyMac1))
+		return ANGLE_SHADER_REWRITE_NONE;
+
+	if (kind == ANGLE_DEVICE_INTEL_MAC1) {
+		return ANGLE_SHADER_REWRITE_UNPACK_4X8 | ANGLE_SHADER_REWRITE_STRIP_MAX_THREADS;
+	}
+	if (kind == ANGLE_DEVICE_KEPLER) {
+		return ANGLE_SHADER_REWRITE_STRIP_MAX_THREADS;
+	}
+	return ANGLE_SHADER_REWRITE_NONE;
+}
+
+// Returns a newly retained (+1) NSString if source was rewritten, or nil if unchanged.
+// Uses pure ObjC runtime calls to keep linkage restricted to libobjc + libSystem.
+static id create_rewritten_nsstring(
+	id source,
+	unsigned int flags,
+	unsigned int *out_applied
+) {
+	if (source == nil || flags == ANGLE_SHADER_REWRITE_NONE)
+		return nil;
+
+	const char *utf8 = ((Utf8StringMsgSendFn)objc_msgSend)(source, g_utf8_string_sel);
+	if (utf8 == NULL)
+		return nil;
+
+	size_t out_len = 0;
+	unsigned int applied = ANGLE_SHADER_REWRITE_NONE;
+	char *rewritten = angle_rewrite_metal_shader_source(utf8, flags, &out_len, &applied);
+	if (rewritten == NULL)
+		return nil;
+
+	Class nsstring_cls = objc_getClass("NSString");
+	id obj = nil;
+	if (nsstring_cls != Nil) {
+		id allocated = ((AllocMsgSendFn)objc_msgSend)(nsstring_cls, g_alloc_sel);
+		if (allocated != nil) {
+			obj = ((InitWithBytesMsgSendFn)objc_msgSend)(
+				allocated,
+				g_init_bytes_sel,
+				rewritten,
+				(unsigned long)out_len,
+				kNsUtf8StringEncoding
+			);
+		}
+	}
+	free(rewritten);
+
+	if (obj != nil && out_applied != NULL)
+		*out_applied = applied;
+	return obj;
+}
+
+static id angle_new_library_with_source_sync(
+	id self,
+	SEL _cmd,
+	id source,
+	id options,
+	id *error
+) {
+	(void)_cmd;
+	const char *cls_name = NULL;
+	const unsigned int flags = shader_rewrite_flags_for_device(self, &cls_name);
+	unsigned int applied = ANGLE_SHADER_REWRITE_NONE;
+	id rewritten = create_rewritten_nsstring(source, flags, &applied);
+	if (rewritten != nil)
+		log_shader_rewrite(cls_name, applied, false);
+
+	NewLibrarySyncMsgSendFn call_orig = (NewLibrarySyncMsgSendFn)objc_msgSend;
+	id result = call_orig(self, g_orig_new_lib_sync_sel, rewritten != nil ? rewritten : source, options, error);
+	if (rewritten != nil)
+		((ReleaseMsgSendFn)objc_msgSend)(rewritten, g_release_sel);
+	return result;
+}
+
+static void angle_new_library_with_source_async(
+	id self,
+	SEL _cmd,
+	id source,
+	id options,
+	id completion_handler
+) {
+	(void)_cmd;
+	const char *cls_name = NULL;
+	const unsigned int flags = shader_rewrite_flags_for_device(self, &cls_name);
+	unsigned int applied = ANGLE_SHADER_REWRITE_NONE;
+	id rewritten = create_rewritten_nsstring(source, flags, &applied);
+	if (rewritten != nil)
+		log_shader_rewrite(cls_name, applied, true);
+
+	NewLibraryAsyncMsgSendFn call_orig = (NewLibraryAsyncMsgSendFn)objc_msgSend;
+	call_orig(self, g_orig_new_lib_async_sel, rewritten != nil ? rewritten : source, options, completion_handler);
+	if (rewritten != nil)
+		((ReleaseMsgSendFn)objc_msgSend)(rewritten, g_release_sel);
+}
+
 static void angle_set_math_mode(id self, SEL _cmd, long mode) {
 	(void)_cmd;
 	Class cls = object_getClass(self);
@@ -219,22 +379,90 @@ static long angle_get_math_mode(id self, SEL _cmd) {
 	return kMtlMathModeSafe;
 }
 
-static void angle_set_math_fp_functions(id self, SEL _cmd, long funcs) {
+static void angle_set_long_noop(id self, SEL _cmd, long val) {
 	(void)self;
 	(void)_cmd;
-	(void)funcs;
+	(void)val;
 }
 
-static long angle_get_math_fp_functions(id self, SEL _cmd) {
+static long angle_get_long_zero(id self, SEL _cmd) {
 	(void)self;
 	(void)_cmd;
 	return kMtlMathFloatingPointFunctionsFast;
+}
+
+static void angle_set_ulong_noop(id self, SEL _cmd, unsigned long val) {
+	(void)self;
+	(void)_cmd;
+	(void)val;
+}
+
+static unsigned long angle_get_ulong_zero(id self, SEL _cmd) {
+	(void)self;
+	(void)_cmd;
+	return 0UL;
+}
+
+static void angle_set_bool_noop(id self, SEL _cmd, BOOL val) {
+	(void)self;
+	(void)_cmd;
+	(void)val;
+}
+
+static BOOL angle_get_bool_no(id self, SEL _cmd) {
+	(void)self;
+	(void)_cmd;
+	return NO;
+}
+
+static void angle_set_mtl_size_noop(id self, SEL _cmd, AngleMTLSize sz) {
+	(void)self;
+	(void)_cmd;
+	(void)sz;
+}
+
+static AngleMTLSize angle_get_mtl_size_zero(id self, SEL _cmd) {
+	(void)self;
+	(void)_cmd;
+	AngleMTLSize zero = { 0, 0, 0 };
+	return zero;
 }
 
 static void install_missing_method(Class cls, const char *sel_name, IMP imp, const char *encoding) {
 	SEL sel = sel_registerName(sel_name);
 	if (class_getInstanceMethod(cls, sel) == NULL)
 		(void)class_addMethod(cls, sel, imp, encoding);
+}
+
+static bool swizzle_method_locked(
+	Class cls,
+	SEL orig_sel,
+	SEL saved_sel,
+	IMP replacement_imp,
+	const char *fallback_encoding
+) {
+	if (class_getInstanceMethod(cls, saved_sel) != NULL)
+		return true;
+
+	Method m = class_getInstanceMethod(cls, orig_sel);
+	if (m == NULL)
+		return false;
+
+	IMP orig_imp = method_getImplementation(m);
+	if (orig_imp == NULL)
+		return false;
+
+	const char *encoding = method_getTypeEncoding(m);
+	if (encoding == NULL)
+		encoding = fallback_encoding;
+
+	if (!class_addMethod(cls, saved_sel, orig_imp, encoding))
+		return false;
+
+	if (!class_addMethod(cls, orig_sel, replacement_imp, encoding))
+		(void)method_setImplementation(m, replacement_imp);
+
+	return true;
 }
 
 static bool swizzle_device_class_locked(const char *device_class_name) {
@@ -245,27 +473,31 @@ static bool swizzle_device_class_locked(const char *device_class_name) {
 	if (cls == Nil)
 		return false;
 
-	if (class_getInstanceMethod(cls, g_orig_supports_family_sel) != NULL)
-		return true;
-
-	SEL sf_sel = sel_registerName("supportsFamily:");
-	Method m = class_getInstanceMethod(cls, sf_sel);
-	if (m == NULL)
+	if (!swizzle_method_locked(
+		cls,
+		sel_registerName("supportsFamily:"),
+		g_orig_supports_family_sel,
+		(IMP)angle_supports_family,
+		"c@:q"
+	)) {
 		return false;
+	}
 
-	IMP orig_imp = method_getImplementation(m);
-	if (orig_imp == NULL)
-		return false;
-
-	const char *encoding = method_getTypeEncoding(m);
-	if (encoding == NULL)
-		encoding = "c@:q";
-
-	if (!class_addMethod(cls, g_orig_supports_family_sel, orig_imp, encoding))
-		return false;
-
-	if (!class_addMethod(cls, sf_sel, (IMP)angle_supports_family, encoding))
-		(void)method_setImplementation(m, (IMP)angle_supports_family);
+	// Swizzle shader library creation when present on the target device class.
+	(void)swizzle_method_locked(
+		cls,
+		sel_registerName("newLibraryWithSource:options:error:"),
+		g_orig_new_lib_sync_sel,
+		(IMP)angle_new_library_with_source_sync,
+		"@@:@@^@"
+	);
+	(void)swizzle_method_locked(
+		cls,
+		sel_registerName("newLibraryWithSource:options:completionHandler:"),
+		g_orig_new_lib_async_sel,
+		(IMP)angle_new_library_with_source_async,
+		"v@:@@@"
+	);
 
 	return true;
 }
@@ -278,22 +510,25 @@ static void install_compile_options_shims_locked(const char *compile_options_cla
 	if (co_cls == Nil)
 		return;
 
-	// Only add macOS 15+ math properties when absent (e.g. legacy Ventura 13.2.1
-	// MetalOld.dylib running on Sequoia+); native macOS 15+ Metal.framework is untouched.
+	// Only add macOS 13-15 MTLCompileOptions properties when absent (e.g. legacy
+	// Monterey 12.5 or Ventura 13.2.1 MetalOld.dylib running on Sequoia+); native
+	// macOS 15+ Metal.framework and Tahoe Metal shims remain untouched.
 	install_missing_method(co_cls, "setMathMode:", (IMP)angle_set_math_mode, "v@:q");
 	install_missing_method(co_cls, "mathMode", (IMP)angle_get_math_mode, "q@:");
-	install_missing_method(
-		co_cls,
-		"setMathFloatingPointFunctions:",
-		(IMP)angle_set_math_fp_functions,
-		"v@:q"
-	);
-	install_missing_method(
-		co_cls,
-		"mathFloatingPointFunctions",
-		(IMP)angle_get_math_fp_functions,
-		"q@:"
-	);
+	install_missing_method(co_cls, "setMathFloatingPointFunctions:", (IMP)angle_set_long_noop, "v@:q");
+	install_missing_method(co_cls, "mathFloatingPointFunctions", (IMP)angle_get_long_zero, "q@:");
+	install_missing_method(co_cls, "setOptimizationLevel:", (IMP)angle_set_long_noop, "v@:q");
+	install_missing_method(co_cls, "optimizationLevel", (IMP)angle_get_long_zero, "q@:");
+	install_missing_method(co_cls, "setMaxTotalThreadsPerThreadgroup:", (IMP)angle_set_ulong_noop, "v@:Q");
+	install_missing_method(co_cls, "maxTotalThreadsPerThreadgroup", (IMP)angle_get_ulong_zero, "Q@:");
+	install_missing_method(co_cls, "setEnableLogging:", (IMP)angle_set_bool_noop, "v@:c");
+	install_missing_method(co_cls, "enableLogging", (IMP)angle_get_bool_no, "c@:");
+	install_missing_method(co_cls, "setAllowReferencingUndefinedSymbols:", (IMP)angle_set_bool_noop, "v@:c");
+	install_missing_method(co_cls, "allowReferencingUndefinedSymbols", (IMP)angle_get_bool_no, "c@:");
+	install_missing_method(co_cls, "setCompileSymbolVisibility:", (IMP)angle_set_long_noop, "v@:q");
+	install_missing_method(co_cls, "compileSymbolVisibility", (IMP)angle_get_long_zero, "q@:");
+	install_missing_method(co_cls, "setRequiredThreadsPerThreadgroup:", (IMP)angle_set_mtl_size_noop, "v@:{?=QQQ}");
+	install_missing_method(co_cls, "requiredThreadsPerThreadgroup", (IMP)angle_get_mtl_size_zero, "{?=QQQ}@:");
 }
 
 static void apply_angle_env_defaults_locked(void) {

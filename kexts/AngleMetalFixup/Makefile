@@ -215,7 +215,7 @@ $$($(1)_KEXT_PLIST): Info.plist $(VERSION_STAMP)
 	@mkdir -p "$$(dir $$@)"
 	python3 -c 'import plistlib, sys; p = plistlib.loads(open(sys.argv[1], "rb").read()); p["CFBundleVersion"] = sys.argv[3]; p["CFBundleShortVersionString"] = sys.argv[3]; p["OSBundleCompatibleVersion"] = sys.argv[3]; p["AngleMetalFixupBuild"] = sys.argv[4]; open(sys.argv[2], "wb").write(plistlib.dumps(p))' "$$<" "$$@" "$(BUILD_VERSION)" "$(BUILD_TAG)"
 
-$$($(1)_OBJ)/compat_runtime.o: compat/src/angle_metal_compat.m compat/include/angle_metal_compat.h common/angle_policy.h $(VERSION_STAMP)
+$$($(1)_OBJ)/compat_runtime.o: compat/src/angle_metal_compat.m compat/include/angle_metal_compat.h common/angle_policy.h common/angle_shader.h $(VERSION_STAMP)
 	@mkdir -p "$$(dir $$@)"
 	"$(CC)" $(COMPAT_OBJCFLAGS) $$($(1)_OPT) -c "$$<" -o "$$@"
 
@@ -223,7 +223,11 @@ $$($(1)_OBJ)/compat_policy.o: common/angle_policy.c common/angle_policy.h
 	@mkdir -p "$$(dir $$@)"
 	"$(CC)" $(COMPAT_CFLAGS) $$($(1)_OPT) -c "$$<" -o "$$@"
 
-$$($(1)_COMPAT): $$($(1)_OBJ)/compat_runtime.o $$($(1)_OBJ)/compat_policy.o
+$$($(1)_OBJ)/compat_shader.o: common/angle_shader.c common/angle_shader.h
+	@mkdir -p "$$(dir $$@)"
+	"$(CC)" $(COMPAT_CFLAGS) $$($(1)_OPT) -c "$$<" -o "$$@"
+
+$$($(1)_COMPAT): $$($(1)_OBJ)/compat_runtime.o $$($(1)_OBJ)/compat_policy.o $$($(1)_OBJ)/compat_shader.o
 	@mkdir -p "$$(dir $$@)"
 	"$(CC)" $(COMPAT_LDFLAGS) $$^ -o "$$@"
 	$(if $(filter Release,$(1)),"$(STRIP)" -x "$$@",)
@@ -277,6 +281,10 @@ test:
 		common/angle_policy.c tests/test_policy.c \
 		-o "$(TEST_DIR)/test_policy"
 	"$(TEST_DIR)/test_policy"
+	"$(CC)" $(TEST_FLAGS) -std=c11 -I"$(KEXT_DIR)/common" \
+		common/angle_shader.c tests/test_shader.c -lm \
+		-o "$(TEST_DIR)/test_shader"
+	"$(TEST_DIR)/test_shader"
 ifeq ($(UNAME_S),Darwin)
 	"$(CC)" $(TEST_FLAGS) -std=c11 -I"$(KEXT_DIR)/common" -I"$(KEXT_DIR)/tools" -I"$(KEXT_DIR)/compat/include" \
 		common/angle_policy.c tools/angle_metal_link.c tests/test_macho_link.c \
@@ -296,7 +304,7 @@ ifeq ($(UNAME_S),Darwin)
 		-I"$(KEXT_DIR)/common" -I"$(KEXT_DIR)/compat/include" \
 		-DMODULE_VERSION=$(BUILD_VERSION) \
 		-install_name "$(TEST_DIR)/$(COMPAT_NAME)" \
-		common/angle_policy.c compat/src/angle_metal_compat.m -lobjc \
+		common/angle_policy.c common/angle_shader.c compat/src/angle_metal_compat.m -lobjc \
 		-o "$(TEST_DIR)/$(COMPAT_NAME)"
 
 	"$(CC)" $(TEST_FLAGS) -fno-objc-arc \
@@ -321,13 +329,15 @@ ifeq ($(UNAME_S),Darwin)
 	done; \
 	echo "Analyzing compat/src/angle_metal_compat.m"; \
 	"$(CC)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror $(COMPAT_OBJCFLAGS) -Os -DNDEBUG compat/src/angle_metal_compat.m; \
+	echo "Analyzing common/angle_shader.c"; \
+	"$(CC)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror $(COMPAT_CFLAGS) -Os -DNDEBUG common/angle_shader.c; \
 	for f in tools/angle_metal_link.c tools/main.c; do \
 		echo "Analyzing $$f"; \
 		"$(CC)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror $(TOOL_CFLAGS) -Os -DNDEBUG "$$f"; \
 	done
 else
 	@set -e; \
-	for f in common/angle_policy.c tests/test_policy.c; do \
+	for f in common/angle_policy.c common/angle_shader.c tests/test_policy.c tests/test_shader.c; do \
 		echo "Analyzing host-portable $$f"; \
 		"$(CC)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror -std=c11 -Wall -Wextra -I"$(KEXT_DIR)/common" "$$f"; \
 	done

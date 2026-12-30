@@ -20,14 +20,26 @@ enum {
 	kFamilyMac2 = 2002L,
 };
 
+typedef struct TestMTLSize {
+	uint64_t width;
+	uint64_t height;
+	uint64_t depth;
+} TestMTLSize;
+
 typedef BOOL (*ProbeFn)(id, long);
 
 @interface MockBaseMTLDevice : NSObject {
 	BOOL _nativeMac1;
 	BOOL _nativeMac2;
+	NSString *_lastSyncSource;
+	NSString *_lastAsyncSource;
 }
 - (instancetype)initWithMac1:(BOOL)mac1 mac2:(BOOL)mac2;
 - (BOOL)supportsFamily:(long)family;
+- (id)newLibraryWithSource:(NSString *)source options:(id)options error:(NSError **)error;
+- (void)newLibraryWithSource:(NSString *)source options:(id)options completionHandler:(void (^)(id, NSError *))handler;
+- (NSString *)lastSyncSource;
+- (NSString *)lastAsyncSource;
 @end
 
 @implementation MockBaseMTLDevice
@@ -40,12 +52,43 @@ typedef BOOL (*ProbeFn)(id, long);
 	return self;
 }
 
+- (void)dealloc {
+	[_lastSyncSource release];
+	[_lastAsyncSource release];
+	[super dealloc];
+}
+
 - (BOOL)supportsFamily:(long)family {
 	if (family == kFamilyMac1)
 		return _nativeMac1;
 	if (family == kFamilyMac2)
 		return _nativeMac2;
 	return NO;
+}
+
+- (id)newLibraryWithSource:(NSString *)source options:(id)options error:(NSError **)error {
+	(void)options;
+	if (error != NULL)
+		*error = nil;
+	[_lastSyncSource release];
+	_lastSyncSource = [source retain];
+	return [source retain];
+}
+
+- (void)newLibraryWithSource:(NSString *)source options:(id)options completionHandler:(void (^)(id, NSError *))handler {
+	(void)options;
+	[_lastAsyncSource release];
+	_lastAsyncSource = [source retain];
+	if (handler != nil)
+		handler(source, nil);
+}
+
+- (NSString *)lastSyncSource {
+	return _lastSyncSource;
+}
+
+- (NSString *)lastAsyncSource {
+	return _lastAsyncSource;
 }
 @end
 
@@ -69,6 +112,8 @@ typedef BOOL (*ProbeFn)(id, long);
 	BOOL _fastMath;
 	long _mathMode;
 	long _fpFuncs;
+	BOOL _enableLogging;
+	TestMTLSize _requiredThreads;
 }
 - (BOOL)fastMathEnabled;
 - (void)setFastMathEnabled:(BOOL)enabled;
@@ -76,6 +121,10 @@ typedef BOOL (*ProbeFn)(id, long);
 - (void)setMathMode:(long)mode;
 - (long)mathFloatingPointFunctions;
 - (void)setMathFloatingPointFunctions:(long)funcs;
+- (BOOL)enableLogging;
+- (void)setEnableLogging:(BOOL)enabled;
+- (TestMTLSize)requiredThreadsPerThreadgroup;
+- (void)setRequiredThreadsPerThreadgroup:(TestMTLSize)sz;
 @end
 
 @implementation MockNativeCompileOptions
@@ -85,6 +134,10 @@ typedef BOOL (*ProbeFn)(id, long);
 - (void)setMathMode:(long)mode { _mathMode = mode; }
 - (long)mathFloatingPointFunctions { return _fpFuncs; }
 - (void)setMathFloatingPointFunctions:(long)funcs { _fpFuncs = funcs; }
+- (BOOL)enableLogging { return _enableLogging; }
+- (void)setEnableLogging:(BOOL)enabled { _enableLogging = enabled; }
+- (TestMTLSize)requiredThreadsPerThreadgroup { return _requiredThreads; }
+- (void)setRequiredThreadsPerThreadgroup:(TestMTLSize)sz { _requiredThreads = sz; }
 @end
 
 static id make_mock_device(const char *subclass_name, BOOL mac1, BOOL mac2) {
@@ -145,7 +198,7 @@ int main(int argc, char **argv) {
 	const char *callers_dir = argv[1];
 
 	// 1. Version and constructor gating for non-browser process ("test_compat_runtime").
-	assert(strcmp(angle_metal_compat_version(), "0.1.3") == 0);
+	assert(strcmp(angle_metal_compat_version(), "0.1.4") == 0);
 	assert(!angle_metal_compat_is_installed());
 	assert(getenv("ANGLE_FEATURE_OVERRIDES_DISABLED") == NULL);
 	assert(getenv("ANGLE_FEATURE_OVERRIDES_ENABLED") == NULL);
@@ -197,6 +250,7 @@ int main(int argc, char **argv) {
 	ProbeFn p_webgpu = load_probe(callers_dir, "WebGPU", &h_webgpu);
 
 	id dev_intel = make_mock_device("MTLIGAccelDevice", YES, NO);
+	id dev_intel_mac2 = make_mock_device("MTLIGAccelDevice", YES, YES);
 	id dev_kepler = make_mock_device("NVMTLDevice", YES, NO);
 	id dev_amd = make_mock_device("AMDMTLBronzeDevice", YES, YES);
 	id dev_other = make_mock_device("VirtualStubDevice", YES, NO);
@@ -222,11 +276,12 @@ int main(int argc, char **argv) {
 	assert(p_chrome(dev_kepler, kFamilyMac1) == YES);
 	assert(p_chrome(dev_kepler, kFamilyApple1) == NO);
 
-	// Native Mac2 GPU (AMD dGPU on dual-GPU Mac): unaffected for every caller.
+	// Native Mac2 GPUs (AMD dGPU and Skylake+ Intel): unaffected for every caller.
 	assert(p_chrome(dev_amd, kFamilyMac2) == YES);
 	assert(p_xul(dev_amd, kFamilyMac2) == YES);
 	assert(p_webgpu(dev_amd, kFamilyMac2) == YES);
 	assert(direct_self_query(dev_amd, kFamilyMac2) == YES);
+	assert(direct_self_query(dev_intel_mac2, kFamilyMac2) == YES);
 
 	// Unclassified device & non-Mac1 device: never promoted.
 	assert(p_chrome(dev_other, kFamilyMac2) == NO);
@@ -234,17 +289,96 @@ int main(int argc, char **argv) {
 	assert(p_chrome(dev_broken, kFamilyMac2) == NO);
 	assert(p_angle(dev_broken, kFamilyMac2) == NO);
 
-	// 7. Conditional MTLCompileOptionsInternal math property fallbacks.
+	// 7. Device-scoped MSL shader rewriting in newLibraryWithSource: (sync & async).
+	NSString *webgl_shader =
+		@"#include <metal_stdlib>\n"
+		 "[[max_total_threads_per_threadgroup(64)]]\n"
+		 "vertex metal::float4 main0(constant uint &u [[buffer(0)]]) {\n"
+		 "  return metal::unpack_snorm4x8_to_float(u) + metal::unpack_unorm4x8_to_float(u);\n"
+		 "}\n";
+	NSString *plain_shader =
+		@"#include <metal_stdlib>\n"
+		 "vertex metal::float4 vmain() { return metal::float4(1.0f); }\n";
+
+	// 7a. Intel Mac1 (Haswell/Ivy/Broadwell): rewrites BOTH unpack_4x8 and strips max_total_threads.
+	NSError *err = nil;
+	id sync_intel = [dev_intel newLibraryWithSource:webgl_shader options:nil error:&err];
+	assert(sync_intel != nil && err == nil);
+	NSString *seen_intel = [dev_intel lastSyncSource];
+	assert(seen_intel != webgl_shader);
+	assert([seen_intel rangeOfString:@"_amf_unpack_snorm4x8_to_float(u)"].location != NSNotFound);
+	assert([seen_intel rangeOfString:@"_amf_unpack_unorm4x8_to_float(u)"].location != NSNotFound);
+	assert([seen_intel rangeOfString:@"metal::unpack_snorm4x8_to_float"].location == NSNotFound);
+	assert([seen_intel rangeOfString:@"max_total_threads_per_threadgroup"].location == NSNotFound);
+	[sync_intel release];
+
+	__block BOOL async_called = NO;
+	[dev_intel newLibraryWithSource:webgl_shader options:nil completionHandler:^(id lib, NSError *aerr) {
+		assert(lib != nil && aerr == nil);
+		async_called = YES;
+	}];
+	assert(async_called == YES);
+	NSString *seen_intel_async = [dev_intel lastAsyncSource];
+	assert([seen_intel_async rangeOfString:@"_amf_unpack_snorm4x8_to_float(u)"].location != NSNotFound);
+	assert([seen_intel_async rangeOfString:@"max_total_threads_per_threadgroup"].location == NSNotFound);
+
+	// 7b. Fast path: unchanged shader passes exact original NSString pointer through.
+	id sync_plain = [dev_intel newLibraryWithSource:plain_shader options:nil error:&err];
+	assert(sync_plain == plain_shader);
+	assert([dev_intel lastSyncSource] == plain_shader);
+	[sync_plain release];
+
+	// 7c. NVIDIA Kepler Mac1: strips max_total_threads_per_threadgroup ONLY (keeps unpack_snorm4x8).
+	id sync_kepler = [dev_kepler newLibraryWithSource:webgl_shader options:nil error:&err];
+	NSString *seen_kepler = [dev_kepler lastSyncSource];
+	assert([seen_kepler rangeOfString:@"max_total_threads_per_threadgroup"].location == NSNotFound);
+	assert([seen_kepler rangeOfString:@"metal::unpack_snorm4x8_to_float(u)"].location != NSNotFound);
+	assert([seen_kepler rangeOfString:@"_amf_unpack_snorm4x8_to_float"].location == NSNotFound);
+	[sync_kepler release];
+
+	// 7d. Native Mac2 Intel (Skylake+), AMD, stub, and non-Mac1 devices: completely untouched.
+	for (id untouched_dev in @[ dev_intel_mac2, dev_amd, dev_other, dev_broken ]) {
+		id res = [untouched_dev newLibraryWithSource:webgl_shader options:nil error:&err];
+		assert(res == webgl_shader);
+		assert([untouched_dev lastSyncSource] == webgl_shader);
+		[res release];
+	}
+
+	// 8. Conditional MTLCompileOptionsInternal macOS 13-15 property fallbacks.
 	MockLegacyCompileOptions *legacy = [[MockLegacyCompileOptions alloc] init];
 	SEL sel_set_mm = sel_registerName("setMathMode:");
 	SEL sel_get_mm = sel_registerName("mathMode");
 	SEL sel_set_fp = sel_registerName("setMathFloatingPointFunctions:");
 	SEL sel_get_fp = sel_registerName("mathFloatingPointFunctions");
+	SEL sel_set_opt = sel_registerName("setOptimizationLevel:");
+	SEL sel_get_opt = sel_registerName("optimizationLevel");
+	SEL sel_set_mtt = sel_registerName("setMaxTotalThreadsPerThreadgroup:");
+	SEL sel_get_mtt = sel_registerName("maxTotalThreadsPerThreadgroup");
+	SEL sel_set_log = sel_registerName("setEnableLogging:");
+	SEL sel_get_log = sel_registerName("enableLogging");
+	SEL sel_set_undef = sel_registerName("setAllowReferencingUndefinedSymbols:");
+	SEL sel_get_undef = sel_registerName("allowReferencingUndefinedSymbols");
+	SEL sel_set_vis = sel_registerName("setCompileSymbolVisibility:");
+	SEL sel_get_vis = sel_registerName("compileSymbolVisibility");
+	SEL sel_set_req = sel_registerName("setRequiredThreadsPerThreadgroup:");
+	SEL sel_get_req = sel_registerName("requiredThreadsPerThreadgroup");
 
 	assert([legacy respondsToSelector:sel_set_mm]);
 	assert([legacy respondsToSelector:sel_get_mm]);
 	assert([legacy respondsToSelector:sel_set_fp]);
 	assert([legacy respondsToSelector:sel_get_fp]);
+	assert([legacy respondsToSelector:sel_set_opt]);
+	assert([legacy respondsToSelector:sel_get_opt]);
+	assert([legacy respondsToSelector:sel_set_mtt]);
+	assert([legacy respondsToSelector:sel_get_mtt]);
+	assert([legacy respondsToSelector:sel_set_log]);
+	assert([legacy respondsToSelector:sel_get_log]);
+	assert([legacy respondsToSelector:sel_set_undef]);
+	assert([legacy respondsToSelector:sel_get_undef]);
+	assert([legacy respondsToSelector:sel_set_vis]);
+	assert([legacy respondsToSelector:sel_get_vis]);
+	assert([legacy respondsToSelector:sel_set_req]);
+	assert([legacy respondsToSelector:sel_get_req]);
 
 	((void (*)(id, SEL, long))objc_msgSend)(legacy, sel_set_mm, 2L);
 	assert([legacy fastMathEnabled] == YES);
@@ -261,14 +395,40 @@ int main(int argc, char **argv) {
 	((void (*)(id, SEL, long))objc_msgSend)(legacy, sel_set_fp, 1L);
 	assert(((long (*)(id, SEL))objc_msgSend)(legacy, sel_get_fp) == 0L);
 
+	((void (*)(id, SEL, long))objc_msgSend)(legacy, sel_set_opt, 1L);
+	assert(((long (*)(id, SEL))objc_msgSend)(legacy, sel_get_opt) == 0L);
+
+	((void (*)(id, SEL, unsigned long))objc_msgSend)(legacy, sel_set_mtt, 256UL);
+	assert(((unsigned long (*)(id, SEL))objc_msgSend)(legacy, sel_get_mtt) == 0UL);
+
+	((void (*)(id, SEL, BOOL))objc_msgSend)(legacy, sel_set_log, YES);
+	assert(((BOOL (*)(id, SEL))objc_msgSend)(legacy, sel_get_log) == NO);
+
+	((void (*)(id, SEL, BOOL))objc_msgSend)(legacy, sel_set_undef, YES);
+	assert(((BOOL (*)(id, SEL))objc_msgSend)(legacy, sel_get_undef) == NO);
+
+	((void (*)(id, SEL, long))objc_msgSend)(legacy, sel_set_vis, 1L);
+	assert(((long (*)(id, SEL))objc_msgSend)(legacy, sel_get_vis) == 0L);
+
+	TestMTLSize req_in = { 64, 4, 1 };
+	((void (*)(id, SEL, TestMTLSize))objc_msgSend)(legacy, sel_set_req, req_in);
+	TestMTLSize req_out = ((TestMTLSize (*)(id, SEL))objc_msgSend_stret)(legacy, sel_get_req);
+	assert(req_out.width == 0 && req_out.height == 0 && req_out.depth == 0);
+
 	// Native macOS 15+ compile options class must keep its original methods intact.
 	MockNativeCompileOptions *native_opts = [[MockNativeCompileOptions alloc] init];
 	[native_opts setMathMode:1L];
 	[native_opts setMathFloatingPointFunctions:1L];
+	[native_opts setEnableLogging:YES];
+	TestMTLSize native_sz = { 32, 8, 2 };
+	[native_opts setRequiredThreadsPerThreadgroup:native_sz];
 	assert([native_opts mathMode] == 1L);
 	assert([native_opts mathFloatingPointFunctions] == 1L);
+	assert([native_opts enableLogging] == YES);
+	TestMTLSize native_out = [native_opts requiredThreadsPerThreadgroup];
+	assert(native_out.width == 32 && native_out.height == 8 && native_out.depth == 2);
 
-	// 8. Hot-path cache stability under multi-threaded concurrency and dyld image unloads.
+	// 9. Hot-path cache stability under multi-threaded concurrency and dyld image unloads.
 	ThreadProbeArgs worker_args = {
 		.dev_intel = dev_intel,
 		.dev_kepler = dev_kepler,
@@ -298,6 +458,7 @@ int main(int argc, char **argv) {
 	assert(p_xul(dev_kepler, kFamilyMac2) == NO);
 
 	[dev_intel release];
+	[dev_intel_mac2 release];
 	[dev_kepler release];
 	[dev_amd release];
 	[dev_other release];

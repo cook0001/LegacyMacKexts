@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.4
+
+- Add pure-C11 Metal Shading Language (MSL) shader rewriter (`common/angle_shader.{h,c}`) hooked into `-[_MTLDevice newLibraryWithSource:options:error:]` and `-[_MTLDevice newLibraryWithSource:options:completionHandler:]` inside `libAngleMetalCompat.dylib` (keeping linkage strictly limited to `libobjc.A.dylib` and `libSystem.B.dylib`):
+  - Replaces `metal::unpack_snorm4x8_to_float` / `unpack_unorm4x8_to_float` calls with UB-free bitwise helpers on non-native-Mac2 `ANGLE_DEVICE_INTEL_MAC1` devices (`AppleIntelHD4000` / `HD5000` / `BDW` sharing `libIGIL-Metal.dylib`), fixing blank WebGL draws on Haswell where the legacy Intel Metal compiler miscompiles constant-buffer `unpack_snorm4x8_to_float` in vertex shaders (#7).
+  - Strips `[[max_total_threads_per_threadgroup(N)]]` occupancy attributes on non-native-Mac2 Intel Mac1 and NVIDIA Kepler devices running on Monterey-era `GPUCompiler` `3802`, fixing WebGPU compute pipeline compilation failures.
+  - Leaves native `MTLGPUFamilyMac2` GPUs (Skylake+ Intel, AMD, Apple Silicon) and unchanged shaders on the zero-allocation fast path.
+- Backfill remaining macOS 13–15 `MTLCompileOptionsInternal` selectors missing from `12.5` and `13.2.1` `MetalOld.dylib` with ABI-exact x86_64 Objective-C type encodings (`optimizationLevel`, `maxTotalThreadsPerThreadgroup`, `enableLogging`, `allowReferencingUndefinedSymbols`, `compileSymbolVisibility`, and 24-byte `MTLSize` `requiredThreadsPerThreadgroup`), added conditionally only when absent.
+- Keep `libAngleMetalCompat.dylib` Mach-O `-compatibility_version` pinned to `0.1.0` alongside `-current_version 0.1.4` for drop-in ABI compatibility with pre-linked Metal drivers.
+- Credit to Sergio Vagni (`@Giovagni`, `chrome-oclp-gpu-fix`, MIT) for isolating the Haswell `unpack_snorm4x8_to_float` vertex-shader miscompile, the `3802` `max_total_threads_per_threadgroup` compiler error, and the missing `MTLCompileOptions` 13–15 selectors.
+
 ## 0.1.3
 
 - Enforce fail-closed runtime platform gating inside `AngleMetalFixup.kext` before registering the Lilu kernel patcher callback (and re-verified inside `onPatcherLoad`): refuses to install `_mac_iokit_check_get_property` on any Apple T2 hardware (detected via `IODeviceTree` `bridge-model`, all 16 T2 board-IDs, and all 16 T2 SMBIOS models) or any SMBIOS model outside ANGLE's pre-2016 blacklist.

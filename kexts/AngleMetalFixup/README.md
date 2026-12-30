@@ -11,7 +11,8 @@ This project replaces in-memory `cs_validate_page` machine-code caves with three
    - No-ops immediately outside matched browser renderer/GPU processes (`WindowServer`, `Safari` UI, `Google Chrome` main process, and system daemons are untouched).
    - Sets default `ANGLE_FEATURE_OVERRIDES_DISABLED` with `overwrite = 0` so user environment overrides take precedence, without forcing `ANGLE_FEATURE_OVERRIDES_ENABLED`.
    - Swizzles `-[_MTLDevice supportsFamily:]` per device instance so dual-GPU hosts never race or interfere with native `MTLGPUFamilyMac2` GPUs, and classifies the caller image of `__builtin_return_address(0)` (cached per call site in a lock-free table invalidated on dyld image removal) so only ANGLE/WebCore/Chromium/QtWebEngine caller images observe `MTLGPUFamilyMac2` (excluding Apple system frameworks, `WebGPU.framework`, and Firefox `XUL`).
-   - Adds fallback `MTLCompileOptionsInternal` `mathMode`/`setMathMode:` and `mathFloatingPointFunctions`/`setMathFloatingPointFunctions:` methods only when absent (for legacy Ventura 13.2.1 `MetalOld.dylib` on macOS 15+).
+   - Swizzles `-[_MTLDevice newLibraryWithSource:options:error:]` and `-[_MTLDevice newLibraryWithSource:options:completionHandler:]` via a pure-C11 MSL rewriter (`common/angle_shader.{h,c}`) for non-native-Mac2 Mac1 devices only: replaces `unpack_snorm4x8_to_float` / `unpack_unorm4x8_to_float` with bitwise helpers on Intel Mac1 (`libIGIL-Metal.dylib`) to fix Haswell blank WebGL vertex-shader draws, and strips `[[max_total_threads_per_threadgroup(N)]]` attributes rejected by Monterey `GPUCompiler` `3802` on Intel Mac1 and Kepler (leaving native `MTLGPUFamilyMac2` GPUs and unrelated shaders untouched).
+   - Adds fallback `MTLCompileOptionsInternal` macOS 13–15 properties (`mathMode`, `mathFloatingPointFunctions`, `optimizationLevel`, `maxTotalThreadsPerThreadgroup`, `enableLogging`, `allowReferencingUndefinedSymbols`, `compileSymbolVisibility`, and `requiredThreadsPerThreadgroup`) with ABI-exact x86_64 encodings only when absent (for legacy `12.5` / `13.2.1` `MetalOld.dylib` on macOS 14–15+).
 3. `angle-metal-link` (`tools/`): Mach-O CLI utility that attaches, removes, or inspects an `LC_LOAD_WEAK_DYLIB` entry in existing Mach-O header slack without shifting segments, sections, or offsets, then atomically re-signs the binary ad-hoc with `codesign`.
 
 ## Boot Arguments and Environment Controls
@@ -24,7 +25,7 @@ Kernel boot arguments (`AngleMetalFixup.kext`):
 
 Userspace environment variables (`libAngleMetalCompat.dylib`):
 - `ANGLE_METAL_COMPAT_DISABLE=1`: skip constructor setup.
-- `ANGLE_METAL_COMPAT_DEBUG=1`: log milestone `supportsFamily:Mac2` allow/deny decisions to `stderr`.
+- `ANGLE_METAL_COMPAT_DEBUG=1`: log milestone `supportsFamily:Mac2` allow/deny and shader rewrite decisions to `stderr`.
 
 ## Building and Testing
 
@@ -49,6 +50,10 @@ Inspect available Mach-O header slack, attach `LC_LOAD_WEAK_DYLIB`, or unlink cl
 ./build/Release/angle-metal-link add /path/to/AppleIntelHD4000GraphicsMTLDriver
 ./build/Release/angle-metal-link remove /path/to/AppleIntelHD4000GraphicsMTLDriver
 ```
+
+## Acknowledgments
+
+- Haswell `unpack_snorm4x8_to_float` vertex-shader miscompilation diagnosis, Monterey `3802` `[[max_total_threads_per_threadgroup(N)]]` compute-shader failure analysis, and missing macOS 13–15 `MTLCompileOptions` selector findings were reported and documented by Sergio Vagni (`@Giovagni`, [chrome-oclp-gpu-fix](https://github.com/Giovagni/chrome-oclp-gpu-fix), MIT) in issue #7.
 
 ## License
 
