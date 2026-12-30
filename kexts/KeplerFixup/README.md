@@ -44,3 +44,7 @@ log show --last 5m --predicate 'eventMessage CONTAINS "KeplerFixup"'
 # Confirm display_change_handler events 9/10 no longer flood the log
 log show --last 5m --predicate 'eventMessage CONTAINS "display_change_handler"'
 ```
+
+## Acknowledgments
+
+- `@OKonnel`: NVIDIA Kepler (`iMac14,2`, GTX 780M, macOS `26.7.5`) hardware testing and verification.

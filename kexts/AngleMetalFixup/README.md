@@ -53,7 +53,8 @@ Inspect available Mach-O header slack, attach `LC_LOAD_WEAK_DYLIB`, or unlink cl
 
 ## Acknowledgments
 
-- Haswell `unpack_snorm4x8_to_float` vertex-shader miscompilation diagnosis, Monterey `3802` `[[max_total_threads_per_threadgroup(N)]]` compute-shader failure analysis, and missing macOS 13–15 `MTLCompileOptions` selector findings were reported and documented by Sergio Vagni (`@Giovagni`, [chrome-oclp-gpu-fix](https://github.com/Giovagni/chrome-oclp-gpu-fix), MIT) in issue #7.
+- Sergio Vagni (`@Giovagni`, [chrome-oclp-gpu-fix](https://github.com/Giovagni/chrome-oclp-gpu-fix), MIT): Haswell `unpack_snorm4x8_to_float` vertex-shader miscompilation diagnosis, Monterey `3802` `[[max_total_threads_per_threadgroup(N)]]` compute-shader failure analysis, missing macOS 13-15 `MTLCompileOptions` selector findings, and Haswell (`MacBookPro11,1`, Iris 5100, macOS `15.8.3`) hardware verification of `libAngleMetalCompat.dylib` `0.1.4-rc.1` in issue #7.
+- `@OKonnel`: NVIDIA Kepler (`iMac14,2`, GTX 780M, macOS `26.7.5`) hardware testing and Safari/Chrome WebGL benchmarking of `AngleMetalFixup` and `libAngleMetalCompat.dylib` (`0.1.1`-`0.1.3`).
 
 ## License
 

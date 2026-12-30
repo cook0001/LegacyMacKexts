@@ -8,7 +8,8 @@
   - Leaves native `MTLGPUFamilyMac2` GPUs (Skylake+ Intel, AMD, Apple Silicon) and unchanged shaders on the zero-allocation fast path.
 - Backfill remaining macOS 13–15 `MTLCompileOptionsInternal` selectors missing from `12.5` and `13.2.1` `MetalOld.dylib` with ABI-exact x86_64 Objective-C type encodings (`optimizationLevel`, `maxTotalThreadsPerThreadgroup`, `enableLogging`, `allowReferencingUndefinedSymbols`, `compileSymbolVisibility`, and 24-byte `MTLSize` `requiredThreadsPerThreadgroup`), added conditionally only when absent.
 - Keep `libAngleMetalCompat.dylib` Mach-O `-compatibility_version` pinned to `0.1.0` alongside `-current_version 0.1.4` for drop-in ABI compatibility with pre-linked Metal drivers.
-- Credit to Sergio Vagni (`@Giovagni`, `chrome-oclp-gpu-fix`, MIT) for isolating the Haswell `unpack_snorm4x8_to_float` vertex-shader miscompile, the `3802` `max_total_threads_per_threadgroup` compiler error, and the missing `MTLCompileOptions` 13–15 selectors.
+- Credit to Sergio Vagni (`@Giovagni`, `chrome-oclp-gpu-fix`, MIT) for isolating the Haswell `unpack_snorm4x8_to_float` vertex-shader miscompile, the `3802` `max_total_threads_per_threadgroup` compiler error, and the missing `MTLCompileOptions` 13-15 selectors, and for hardware verification of `libAngleMetalCompat.dylib` `0.1.4-rc.1` on Haswell (`MacBookPro11,1`, Iris 5100).
+- Hardware testing credit to `@OKonnel` for NVIDIA Kepler (`iMac14,2`, GTX 780M, macOS `26.7.5`) verification and Safari/Chrome WebGL benchmarking across `0.1.1`-`0.1.3`.
 
 ## 0.1.3
 
