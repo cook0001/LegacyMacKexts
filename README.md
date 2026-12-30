@@ -12,6 +12,7 @@ Each kext in `kexts/` is built and versioned independently so patchers such as B
 | [AppleHDAResourceProvider](kexts/AppleHDAResourceProvider/README.md) | `org.legacymackexts.AppleHDAResourceProvider` | macOS 26 (`x86_64`) | Standalone library kext supplying `HDAReadLocalResources` / `HDACancelResourceOp` for OpenCore-injected `AppleHDA.kext` by reading `.xml.zlib` resources from `/System/Library/Extensions/AppleHDA.kext/Contents/Resources` |
 | [AngleMetalFixup](kexts/AngleMetalFixup/README.md) | `org.anglemetalfixup.AngleMetalFixup` | macOS 12-26 (`x86_64`) | Lilu kext, userspace `libAngleMetalCompat.dylib`, and `angle-metal-link` Mach-O utility enabling ANGLE Metal in browsers on legacy `MTLGPUFamilyMac1` Intel and NVIDIA Kepler Macs |
 | [CoreTrustAnchor](kexts/CoreTrustAnchor/README.md) | `org.legacymackexts.CoreTrustAnchor` | macOS 11-26 (`x86_64`) | Lilu kext and codeless injector generator anchoring explicitly configured Root CA public keys in `CoreTrust.kext` so custom-signed root patches run with AMFI and Library Validation enabled |
+| [AirPlayFixup](kexts/AirPlayFixup/README.md) | `org.legacymackexts.AirPlayFixup` | macOS 12-26 (`x86_64`) | Lilu kext that unlocks AirPlay to Mac on Apple-blocklisted Intel Macs (including T1 MacBook Pros) via a process-scoped `hw.model` sysctl hook without patching the `dyld` shared cache |
 
 ## Repository Layout
 
