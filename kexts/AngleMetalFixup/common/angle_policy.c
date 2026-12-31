@@ -344,6 +344,14 @@ bool angle_is_smbios_blacklisted(const char *model) {
 	return false;
 }
 
+const char *angle_select_dt_or_lilu_string(const char *dt_val, const char *lilu_val) {
+	if (dt_val != NULL && dt_val[0] != '\0')
+		return dt_val;
+	if (lilu_val != NULL && lilu_val[0] != '\0')
+		return lilu_val;
+	return "";
+}
+
 bool angle_should_activate_kernel_hook(const char *model,
                                        const char *board_id,
                                        bool has_bridge_model) {

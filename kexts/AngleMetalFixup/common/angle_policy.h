@@ -55,6 +55,10 @@ bool angle_is_t2_board_id(const char *board_id);
 // Fails closed (false) on NULL, empty, malformed, T2, MacPro, or 2016+ models.
 bool angle_is_smbios_blacklisted(const char *model);
 
+// Prefers a length-bounded IODeviceTree string over Lilu's BaseDeviceInfo copy
+// to avoid Lilu's UTF-16LE /efi/platform Model over-read bug when non-NUL-terminated.
+const char *angle_select_dt_or_lilu_string(const char *dt_val, const char *lilu_val);
+
 // Kernel startup gate: returns true only on non-T2 hardware without a T2
 // bridge-model property whose SMBIOS model is blacklisted by ANGLE.
 bool angle_should_activate_kernel_hook(const char *model,

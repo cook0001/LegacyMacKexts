@@ -9,6 +9,7 @@
 #include <IOKit/IORegistryEntry.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSString.h>
+#include <string.h>
 
 #include "angle_hooks.hpp"
 #include "angle_policy.h"
@@ -19,7 +20,50 @@ namespace {
 #define AMF_BUILD_TAG "local"
 #endif
 
+bool readDeviceTreeString(const char *path, const char *key, char *out, size_t outSize) {
+	if (out == nullptr || outSize == 0)
+		return false;
+	out[0] = '\0';
+	if (gIODTPlane == nullptr)
+		return false;
+
+	IORegistryEntry *entry = IORegistryEntry::fromPath(path, gIODTPlane);
+	if (entry == nullptr)
+		return false;
+
+	bool ok = false;
+	if (OSObject *prop = entry->copyProperty(key)) {
+		if (const OSData *data = OSDynamicCast(OSData, prop)) {
+			const unsigned int rawLen = data->getLength();
+			const auto *bytes = static_cast<const char *>(data->getBytesNoCopy());
+			if (bytes != nullptr && rawLen > 0) {
+				size_t copyLen = strnlen(bytes, rawLen);
+				if (copyLen >= outSize)
+					copyLen = outSize - 1;
+				if (copyLen > 0) {
+					memcpy(out, bytes, copyLen);
+					out[copyLen] = '\0';
+					ok = true;
+				}
+			}
+		} else if (const OSString *str = OSDynamicCast(OSString, prop)) {
+			const char *cstr = str->getCStringNoCopy();
+			if (cstr != nullptr && cstr[0] != '\0') {
+				strlcpy(out, cstr, outSize);
+				ok = true;
+			}
+		}
+		prop->release();
+	}
+
+	entry->release();
+	return ok;
+}
+
 bool entryHasNonEmptyProperty(const char *path, const char *key) {
+	if (gIODTPlane == nullptr)
+		return false;
+
 	IORegistryEntry *entry = IORegistryEntry::fromPath(path, gIODTPlane);
 	if (entry == nullptr)
 		return false;
@@ -53,26 +97,28 @@ bool hasDeviceTreeBridgeModel() {
 	       entryHasNonEmptyProperty("/efi/platform", "bridge-model");
 }
 
-bool isEligibleTargetPlatform(const char **outModel, const char **outBoard, bool *outHasBridge) {
-	const auto &devInfo = BaseDeviceInfo::get();
-	const bool hasBridge = hasDeviceTreeBridgeModel();
-	if (outModel != nullptr)
-		*outModel = devInfo.modelIdentifier;
-	if (outBoard != nullptr)
-		*outBoard = devInfo.boardIdentifier;
-	if (outHasBridge != nullptr)
-		*outHasBridge = hasBridge;
-
-	return angle_should_activate_kernel_hook(devInfo.modelIdentifier, devInfo.boardIdentifier, hasBridge);
-}
-
 void onPatcherLoad(void *, KernelPatcher &patcher) {
 	if ((lilu.getRunMode() & LiluAPI::RunningNormal) == 0)
 		return;
 	if (getKernelVersion() < KernelVersion::Monterey)
 		return;
-	if (!isEligibleTargetPlatform(nullptr, nullptr, nullptr))
+
+	char dtModel[64] {};
+	char dtBoard[64] {};
+	readDeviceTreeString("/", "model", dtModel, sizeof(dtModel));
+	readDeviceTreeString("/", "board-id", dtBoard, sizeof(dtBoard));
+
+	const auto &devInfo = BaseDeviceInfo::get();
+	const char *model = angle_select_dt_or_lilu_string(dtModel, devInfo.modelIdentifier);
+	const char *board = angle_select_dt_or_lilu_string(dtBoard, devInfo.boardIdentifier);
+	const bool hasBridge = hasDeviceTreeBridgeModel();
+
+	if (!angle_should_activate_kernel_hook(model, board, hasBridge)) {
+		SYSLOG("angle", "platform ineligible (model='%s', dt='%s', lilu='%s', board='%s', bridge=%d); staying dormant",
+		       model, dtModel, devInfo.modelIdentifier, board, hasBridge ? 1 : 0);
 		return;
+	}
+
 	angle::hookMacIokitCheckGetProperty(patcher);
 }
 
@@ -88,15 +134,6 @@ void pluginStart() {
 
 	if (!cfg.modelGateEnabled) {
 		SYSLOG("angle", "IOPlatformExpertDevice:model gating disabled via -angle-nomodel");
-		return;
-	}
-
-	const char *model = "";
-	const char *board = "";
-	bool hasBridge = false;
-	if (!isEligibleTargetPlatform(&model, &board, &hasBridge)) {
-		SYSLOG("angle", "platform ineligible (model='%s', board='%s', bridge=%d); staying dormant",
-		       model != nullptr ? model : "", board != nullptr ? board : "", hasBridge ? 1 : 0);
 		return;
 	}
 

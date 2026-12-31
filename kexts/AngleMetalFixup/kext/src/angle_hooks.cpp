@@ -108,14 +108,15 @@ bool hookMacIokitCheckGetProperty(KernelPatcher &patcher) {
 	if (!activeConfig.modelGateEnabled || hookInstalled)
 		return hookInstalled;
 
+	patcher.clearError();
 	const mach_vm_address_t execVnodeSym =
 		patcher.solveSymbol(KernelPatcher::KernelID, "_proc_getexecutablevnode");
 	if (execVnodeSym != 0) {
 		fnProcGetExecutableVnode = reinterpret_cast<ProcGetExecutableVnodeFn>(execVnodeSym);
 	} else {
 		SYSLOG("angle", "_proc_getexecutablevnode unavailable, using proc_name fallback");
-		patcher.clearError();
 	}
+	patcher.clearError();
 
 	KernelPatcher::RouteRequest request(
 		"_mac_iokit_check_get_property",

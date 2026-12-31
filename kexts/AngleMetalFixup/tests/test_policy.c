@@ -252,6 +252,16 @@ static void test_t2_and_smbios_kernel_gate(void) {
 	assert(!angle_is_t2_model(""));
 	assert(!angle_is_t2_board_id(NULL));
 	assert(!angle_is_t2_board_id(""));
+
+	// Prefer clean IODeviceTree strings over Lilu BaseDeviceInfo strings that may carry
+	// trailing bytes from Lilu's UTF-16LE /efi/platform Model over-read bug.
+	assert(strcmp(angle_select_dt_or_lilu_string("MacBookPro11,3", "MacBookPro11,3DvcPtsupre"), "MacBookPro11,3") == 0);
+	assert(strcmp(angle_select_dt_or_lilu_string("MacBookPro11,3", NULL), "MacBookPro11,3") == 0);
+	assert(strcmp(angle_select_dt_or_lilu_string("MacBookPro11,3", ""), "MacBookPro11,3") == 0);
+	assert(strcmp(angle_select_dt_or_lilu_string("", "MacBookPro11,3"), "MacBookPro11,3") == 0);
+	assert(strcmp(angle_select_dt_or_lilu_string(NULL, "MacBookPro11,3"), "MacBookPro11,3") == 0);
+	assert(strcmp(angle_select_dt_or_lilu_string(NULL, NULL), "") == 0);
+	assert(strcmp(angle_select_dt_or_lilu_string("", ""), "") == 0);
 }
 
 int main(void) {
