@@ -27,6 +27,7 @@
 enum {
 	kMtlGpuFamilyMac1 = 2001L,
 	kMtlGpuFamilyMac2 = 2002L,
+	kMtlLanguageVersion3_1 = 0x30001UL,
 	kMtlMathModeSafe = 0L,
 	kMtlMathModeFast = 2L,
 	kMtlMathFloatingPointFunctionsFast = 0L,
@@ -55,6 +56,11 @@ typedef struct AngleMTLSize {
 typedef BOOL (*SupportsFamilyMsgSendFn)(id, SEL, long);
 typedef void (*SetBoolMsgSendFn)(id, SEL, BOOL);
 typedef BOOL (*GetBoolMsgSendFn)(id, SEL);
+typedef unsigned long (*GetUlongMsgSendFn)(id, SEL);
+typedef void (*SetUlongMsgSendFn)(id, SEL, unsigned long);
+typedef AngleMTLSize (*GetMtlSizeMsgSendFn)(id, SEL);
+typedef void (*SetMtlSizeMsgSendFn)(id, SEL, AngleMTLSize);
+typedef id (*CopyMsgSendFn)(id, SEL);
 typedef id (*NewLibrarySyncMsgSendFn)(id, SEL, id, id, id *);
 typedef void (*NewLibraryAsyncMsgSendFn)(id, SEL, id, id, id);
 typedef const char *(*Utf8StringMsgSendFn)(id, SEL);
@@ -79,6 +85,13 @@ static SEL g_orig_new_lib_sync_sel = NULL;
 static SEL g_orig_new_lib_async_sel = NULL;
 static SEL g_fast_math_getter_sel = NULL;
 static SEL g_fast_math_setter_sel = NULL;
+static SEL g_lang_ver_getter_sel = NULL;
+static SEL g_lang_ver_setter_sel = NULL;
+static SEL g_max_threads_getter_sel = NULL;
+static SEL g_max_threads_setter_sel = NULL;
+static SEL g_req_threads_getter_sel = NULL;
+static SEL g_req_threads_setter_sel = NULL;
+static SEL g_copy_sel = NULL;
 static SEL g_utf8_string_sel = NULL;
 static SEL g_alloc_sel = NULL;
 static SEL g_init_bytes_sel = NULL;
@@ -170,6 +183,20 @@ static void init_selectors_locked(void) {
 		g_fast_math_getter_sel = sel_registerName("fastMathEnabled");
 	if (g_fast_math_setter_sel == NULL)
 		g_fast_math_setter_sel = sel_registerName("setFastMathEnabled:");
+	if (g_lang_ver_getter_sel == NULL)
+		g_lang_ver_getter_sel = sel_registerName("languageVersion");
+	if (g_lang_ver_setter_sel == NULL)
+		g_lang_ver_setter_sel = sel_registerName("setLanguageVersion:");
+	if (g_max_threads_getter_sel == NULL)
+		g_max_threads_getter_sel = sel_registerName("maxTotalThreadsPerThreadgroup");
+	if (g_max_threads_setter_sel == NULL)
+		g_max_threads_setter_sel = sel_registerName("setMaxTotalThreadsPerThreadgroup:");
+	if (g_req_threads_getter_sel == NULL)
+		g_req_threads_getter_sel = sel_registerName("requiredThreadsPerThreadgroup");
+	if (g_req_threads_setter_sel == NULL)
+		g_req_threads_setter_sel = sel_registerName("setRequiredThreadsPerThreadgroup:");
+	if (g_copy_sel == NULL)
+		g_copy_sel = sel_registerName("copy");
 	if (g_utf8_string_sel == NULL)
 		g_utf8_string_sel = sel_registerName("UTF8String");
 	if (g_alloc_sel == NULL)
@@ -247,6 +274,7 @@ static BOOL angle_supports_family(id self, SEL _cmd, long family) {
 	return allowed ? YES : NO;
 }
 
+__attribute__((noinline))
 static unsigned int shader_rewrite_flags_for_device(id self, const char **out_cls_name) {
 	const char *cls_name = object_getClassName(self);
 	if (out_cls_name != NULL)
@@ -314,6 +342,64 @@ static id create_rewritten_nsstring(
 	return obj;
 }
 
+// Returns a newly retained (+1) sanitized copy of options if any 3802-incompatible
+// setting (languageVersion > 3.1, or non-zero maxTotalThreadsPerThreadgroup /
+// requiredThreadsPerThreadgroup) was adjusted, or nil when options can be passed as-is.
+static id create_sanitized_compile_options(id options, unsigned int flags) {
+	if (options == nil || flags == ANGLE_SHADER_REWRITE_NONE)
+		return nil;
+
+	Class cls = object_getClass(options);
+	if (cls == Nil || class_getInstanceMethod(cls, g_copy_sel) == NULL)
+		return nil;
+
+	bool need_clamp_lang = false;
+	if (class_getInstanceMethod(cls, g_lang_ver_getter_sel) != NULL &&
+	    class_getInstanceMethod(cls, g_lang_ver_setter_sel) != NULL) {
+		const unsigned long lang = ((GetUlongMsgSendFn)objc_msgSend)(options, g_lang_ver_getter_sel);
+		if (lang > kMtlLanguageVersion3_1)
+			need_clamp_lang = true;
+	}
+
+	bool need_clear_max_tg = false;
+	bool need_clear_req_tg = false;
+	if ((flags & ANGLE_SHADER_REWRITE_STRIP_MAX_THREADS) != 0) {
+		if (class_getInstanceMethod(cls, g_max_threads_getter_sel) != NULL &&
+		    class_getInstanceMethod(cls, g_max_threads_setter_sel) != NULL) {
+			const unsigned long mtg = ((GetUlongMsgSendFn)objc_msgSend)(options, g_max_threads_getter_sel);
+			if (mtg != 0UL)
+				need_clear_max_tg = true;
+		}
+		if (class_getInstanceMethod(cls, g_req_threads_getter_sel) != NULL &&
+		    class_getInstanceMethod(cls, g_req_threads_setter_sel) != NULL) {
+#if defined(__x86_64__)
+			const AngleMTLSize rtg = ((GetMtlSizeMsgSendFn)objc_msgSend_stret)(options, g_req_threads_getter_sel);
+#else
+			const AngleMTLSize rtg = ((GetMtlSizeMsgSendFn)objc_msgSend)(options, g_req_threads_getter_sel);
+#endif
+			if (rtg.width != 0 || rtg.height != 0 || rtg.depth != 0)
+				need_clear_req_tg = true;
+		}
+	}
+
+	if (!need_clamp_lang && !need_clear_max_tg && !need_clear_req_tg)
+		return nil;
+
+	id copied = ((CopyMsgSendFn)objc_msgSend)(options, g_copy_sel);
+	if (copied == nil)
+		return nil;
+
+	if (need_clamp_lang)
+		((SetUlongMsgSendFn)objc_msgSend)(copied, g_lang_ver_setter_sel, kMtlLanguageVersion3_1);
+	if (need_clear_max_tg)
+		((SetUlongMsgSendFn)objc_msgSend)(copied, g_max_threads_setter_sel, 0UL);
+	if (need_clear_req_tg) {
+		AngleMTLSize zero = { 0, 0, 0 };
+		((SetMtlSizeMsgSendFn)objc_msgSend)(copied, g_req_threads_setter_sel, zero);
+	}
+	return copied;
+}
+
 static id angle_new_library_with_source_sync(
 	id self,
 	SEL _cmd,
@@ -326,13 +412,22 @@ static id angle_new_library_with_source_sync(
 	const unsigned int flags = shader_rewrite_flags_for_device(self, &cls_name);
 	unsigned int applied = ANGLE_SHADER_REWRITE_NONE;
 	id rewritten = create_rewritten_nsstring(source, flags, &applied);
+	id sanitized_opts = create_sanitized_compile_options(options, flags);
 	if (rewritten != nil)
 		log_shader_rewrite(cls_name, applied, false);
 
 	NewLibrarySyncMsgSendFn call_orig = (NewLibrarySyncMsgSendFn)objc_msgSend;
-	id result = call_orig(self, g_orig_new_lib_sync_sel, rewritten != nil ? rewritten : source, options, error);
+	id result = call_orig(
+		self,
+		g_orig_new_lib_sync_sel,
+		rewritten != nil ? rewritten : source,
+		sanitized_opts != nil ? sanitized_opts : options,
+		error
+	);
 	if (rewritten != nil)
 		((ReleaseMsgSendFn)objc_msgSend)(rewritten, g_release_sel);
+	if (sanitized_opts != nil)
+		((ReleaseMsgSendFn)objc_msgSend)(sanitized_opts, g_release_sel);
 	return result;
 }
 
@@ -348,13 +443,22 @@ static void angle_new_library_with_source_async(
 	const unsigned int flags = shader_rewrite_flags_for_device(self, &cls_name);
 	unsigned int applied = ANGLE_SHADER_REWRITE_NONE;
 	id rewritten = create_rewritten_nsstring(source, flags, &applied);
+	id sanitized_opts = create_sanitized_compile_options(options, flags);
 	if (rewritten != nil)
 		log_shader_rewrite(cls_name, applied, true);
 
 	NewLibraryAsyncMsgSendFn call_orig = (NewLibraryAsyncMsgSendFn)objc_msgSend;
-	call_orig(self, g_orig_new_lib_async_sel, rewritten != nil ? rewritten : source, options, completion_handler);
+	call_orig(
+		self,
+		g_orig_new_lib_async_sel,
+		rewritten != nil ? rewritten : source,
+		sanitized_opts != nil ? sanitized_opts : options,
+		completion_handler
+	);
 	if (rewritten != nil)
 		((ReleaseMsgSendFn)objc_msgSend)(rewritten, g_release_sel);
+	if (sanitized_opts != nil)
+		((ReleaseMsgSendFn)objc_msgSend)(sanitized_opts, g_release_sel);
 }
 
 static void angle_set_math_mode(id self, SEL _cmd, long mode) {
