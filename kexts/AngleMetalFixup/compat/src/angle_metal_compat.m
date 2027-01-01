@@ -75,6 +75,7 @@ static atomic_bool g_debug_enabled = false;
 static atomic_uint_fast64_t g_promoted_calls = 0;
 static atomic_uint_fast64_t g_blocked_calls = 0;
 static atomic_uint_fast64_t g_rewritten_shaders = 0;
+static atomic_uint_fast64_t g_sanitized_options = 0;
 static atomic_uint_fast64_t g_unload_epoch = 1;
 static atomic_uint_fast64_t g_caller_cache[kCallerCacheSize];
 static DyldImagePathFn g_dyld_image_path_fn = NULL;
@@ -92,6 +93,7 @@ static SEL g_max_threads_setter_sel = NULL;
 static SEL g_req_threads_getter_sel = NULL;
 static SEL g_req_threads_setter_sel = NULL;
 static SEL g_copy_sel = NULL;
+static SEL g_copy_with_zone_sel = NULL;
 static SEL g_utf8_string_sel = NULL;
 static SEL g_alloc_sel = NULL;
 static SEL g_init_bytes_sel = NULL;
@@ -197,6 +199,8 @@ static void init_selectors_locked(void) {
 		g_req_threads_setter_sel = sel_registerName("setRequiredThreadsPerThreadgroup:");
 	if (g_copy_sel == NULL)
 		g_copy_sel = sel_registerName("copy");
+	if (g_copy_with_zone_sel == NULL)
+		g_copy_with_zone_sel = sel_registerName("copyWithZone:");
 	if (g_utf8_string_sel == NULL)
 		g_utf8_string_sel = sel_registerName("UTF8String");
 	if (g_alloc_sel == NULL)
@@ -245,6 +249,21 @@ static void log_shader_rewrite(const char *cls_name, unsigned int applied_flags,
 			(unsigned long long)n,
 			cls_name != NULL ? cls_name : "(null)",
 			applied_flags
+		);
+	}
+}
+
+static void log_options_sanitized(const char *cls_name, bool async_call) {
+	if (!atomic_load_explicit(&g_debug_enabled, memory_order_relaxed))
+		return;
+	const uint64_t n = atomic_fetch_add_explicit(&g_sanitized_options, 1, memory_order_relaxed) + 1;
+	if (angle_should_log_milestone(n)) {
+		fprintf(
+			stderr,
+			"[AngleMetalCompat] sanitizeOptions(%s) #%llu device=%s\n",
+			async_call ? "async" : "sync",
+			(unsigned long long)n,
+			cls_name != NULL ? cls_name : "(null)"
 		);
 	}
 }
@@ -350,8 +369,13 @@ static id create_sanitized_compile_options(id options, unsigned int flags) {
 		return nil;
 
 	Class cls = object_getClass(options);
-	if (cls == Nil || class_getInstanceMethod(cls, g_copy_sel) == NULL)
+	// Check copyWithZone: (NSCopying), not copy, because NSObject implements -copy
+	// unconditionally and throws NSInvalidArgumentException when copyWithZone: is absent.
+	if (cls == Nil ||
+	    class_getInstanceMethod(cls, g_copy_sel) == NULL ||
+	    class_getInstanceMethod(cls, g_copy_with_zone_sel) == NULL) {
 		return nil;
+	}
 
 	bool need_clamp_lang = false;
 	if (class_getInstanceMethod(cls, g_lang_ver_getter_sel) != NULL &&
@@ -389,11 +413,17 @@ static id create_sanitized_compile_options(id options, unsigned int flags) {
 	if (copied == nil)
 		return nil;
 
-	if (need_clamp_lang)
+	Class copy_cls = object_getClass(copied);
+	if (copy_cls == Nil) {
+		((ReleaseMsgSendFn)objc_msgSend)(copied, g_release_sel);
+		return nil;
+	}
+
+	if (need_clamp_lang && class_getInstanceMethod(copy_cls, g_lang_ver_setter_sel) != NULL)
 		((SetUlongMsgSendFn)objc_msgSend)(copied, g_lang_ver_setter_sel, kMtlLanguageVersion3_1);
-	if (need_clear_max_tg)
+	if (need_clear_max_tg && class_getInstanceMethod(copy_cls, g_max_threads_setter_sel) != NULL)
 		((SetUlongMsgSendFn)objc_msgSend)(copied, g_max_threads_setter_sel, 0UL);
-	if (need_clear_req_tg) {
+	if (need_clear_req_tg && class_getInstanceMethod(copy_cls, g_req_threads_setter_sel) != NULL) {
 		AngleMTLSize zero = { 0, 0, 0 };
 		((SetMtlSizeMsgSendFn)objc_msgSend)(copied, g_req_threads_setter_sel, zero);
 	}
@@ -415,6 +445,8 @@ static id angle_new_library_with_source_sync(
 	id sanitized_opts = create_sanitized_compile_options(options, flags);
 	if (rewritten != nil)
 		log_shader_rewrite(cls_name, applied, false);
+	if (sanitized_opts != nil)
+		log_options_sanitized(cls_name, false);
 
 	NewLibrarySyncMsgSendFn call_orig = (NewLibrarySyncMsgSendFn)objc_msgSend;
 	id result = call_orig(
@@ -446,6 +478,8 @@ static void angle_new_library_with_source_async(
 	id sanitized_opts = create_sanitized_compile_options(options, flags);
 	if (rewritten != nil)
 		log_shader_rewrite(cls_name, applied, true);
+	if (sanitized_opts != nil)
+		log_options_sanitized(cls_name, true);
 
 	NewLibraryAsyncMsgSendFn call_orig = (NewLibraryAsyncMsgSendFn)objc_msgSend;
 	call_orig(

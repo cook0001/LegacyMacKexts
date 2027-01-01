@@ -110,9 +110,12 @@ typedef BOOL (*ProbeFn)(id, long);
 
 @interface MockLegacyCompileOptions : NSObject {
 	BOOL _fastMath;
+	unsigned long _languageVersion;
 }
 - (BOOL)fastMathEnabled;
 - (void)setFastMathEnabled:(BOOL)enabled;
+- (unsigned long)languageVersion;
+- (void)setLanguageVersion:(unsigned long)ver;
 @end
 
 @implementation MockLegacyCompileOptions
@@ -121,6 +124,12 @@ typedef BOOL (*ProbeFn)(id, long);
 }
 - (void)setFastMathEnabled:(BOOL)enabled {
 	_fastMath = enabled;
+}
+- (unsigned long)languageVersion {
+	return _languageVersion;
+}
+- (void)setLanguageVersion:(unsigned long)ver {
+	_languageVersion = ver;
 }
 @end
 
@@ -449,7 +458,11 @@ int main(int argc, char **argv) {
 
 	TestMTLSize req_in = { 64, 4, 1 };
 	((void (*)(id, SEL, TestMTLSize))objc_msgSend)(legacy, sel_set_req, req_in);
+#if defined(__x86_64__)
 	TestMTLSize req_out = ((TestMTLSize (*)(id, SEL))objc_msgSend_stret)(legacy, sel_get_req);
+#else
+	TestMTLSize req_out = ((TestMTLSize (*)(id, SEL))objc_msgSend)(legacy, sel_get_req);
+#endif
 	assert(req_out.width == 0 && req_out.height == 0 && req_out.depth == 0);
 
 	// Native macOS 15+ compile options class must keep its original methods intact.
@@ -481,7 +494,42 @@ int main(int argc, char **argv) {
 		// Caller options must remain unmutated.
 		assert([native_opts languageVersion] == 0x30002UL);
 		assert([native_opts maxTotalThreadsPerThreadgroup] == 64UL);
+		TestMTLSize orig_req = [native_opts requiredThreadsPerThreadgroup];
+		assert(orig_req.width == 32 && orig_req.height == 8 && orig_req.depth == 2);
 		[res_i release];
+
+		// Async path & Kepler Mac1 device must also sanitize without mutating caller options.
+		__block BOOL async_opts_called = NO;
+		[dev_kepler newLibraryWithSource:plain_shader options:native_opts completionHandler:^(id lib, NSError *aerr) {
+			assert(lib == plain_shader && aerr == nil);
+			async_opts_called = YES;
+		}];
+		assert(async_opts_called == YES);
+		MockNativeCompileOptions *seen_kepler_async = [dev_kepler lastAsyncOptions];
+		assert(seen_kepler_async != native_opts);
+		assert([seen_kepler_async languageVersion] == 0x30001UL);
+		assert([seen_kepler_async maxTotalThreadsPerThreadgroup] == 0UL);
+		TestMTLSize seen_kreq = [seen_kepler_async requiredThreadsPerThreadgroup];
+		assert(seen_kreq.width == 0 && seen_kreq.height == 0 && seen_kreq.depth == 0);
+
+		// Individual field sanitization (requiredThreadsPerThreadgroup only).
+		MockNativeCompileOptions *req_only = [[MockNativeCompileOptions alloc] init];
+		[req_only setLanguageVersion:0x30001UL];
+		[req_only setRequiredThreadsPerThreadgroup:(TestMTLSize){ 8, 8, 1 }];
+		id res_req = [dev_intel newLibraryWithSource:plain_shader options:req_only error:&err];
+		MockNativeCompileOptions *seen_req_only = [dev_intel lastSyncOptions];
+		assert(seen_req_only != req_only);
+		TestMTLSize ro_after = [seen_req_only requiredThreadsPerThreadgroup];
+		assert(ro_after.width == 0 && ro_after.height == 0 && ro_after.depth == 0);
+		assert([req_only requiredThreadsPerThreadgroup].width == 8);
+		[res_req release];
+		[req_only release];
+
+		// Non-NSCopying options (inherits -[NSObject copy] without copyWithZone:) must not crash.
+		[legacy setLanguageVersion:0x30002UL];
+		id res_noncopy = [dev_intel newLibraryWithSource:plain_shader options:legacy error:&err];
+		assert([dev_intel lastSyncOptions] == legacy);
+		[res_noncopy release];
 
 		// Fast path: already-valid options pass exact pointer through.
 		MockNativeCompileOptions *ok_opts = [[MockNativeCompileOptions alloc] init];
