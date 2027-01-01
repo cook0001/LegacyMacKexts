@@ -33,6 +33,8 @@ typedef BOOL (*ProbeFn)(id, long);
 	BOOL _nativeMac2;
 	NSString *_lastSyncSource;
 	NSString *_lastAsyncSource;
+	id _lastSyncOptions;
+	id _lastAsyncOptions;
 }
 - (instancetype)initWithMac1:(BOOL)mac1 mac2:(BOOL)mac2;
 - (BOOL)supportsFamily:(long)family;
@@ -40,6 +42,8 @@ typedef BOOL (*ProbeFn)(id, long);
 - (void)newLibraryWithSource:(NSString *)source options:(id)options completionHandler:(void (^)(id, NSError *))handler;
 - (NSString *)lastSyncSource;
 - (NSString *)lastAsyncSource;
+- (id)lastSyncOptions;
+- (id)lastAsyncOptions;
 @end
 
 @implementation MockBaseMTLDevice
@@ -55,6 +59,8 @@ typedef BOOL (*ProbeFn)(id, long);
 - (void)dealloc {
 	[_lastSyncSource release];
 	[_lastAsyncSource release];
+	[_lastSyncOptions release];
+	[_lastAsyncOptions release];
 	[super dealloc];
 }
 
@@ -67,18 +73,20 @@ typedef BOOL (*ProbeFn)(id, long);
 }
 
 - (id)newLibraryWithSource:(NSString *)source options:(id)options error:(NSError **)error {
-	(void)options;
 	if (error != NULL)
 		*error = nil;
 	[_lastSyncSource release];
 	_lastSyncSource = [source retain];
+	[_lastSyncOptions release];
+	_lastSyncOptions = [options retain];
 	return [source retain];
 }
 
 - (void)newLibraryWithSource:(NSString *)source options:(id)options completionHandler:(void (^)(id, NSError *))handler {
-	(void)options;
 	[_lastAsyncSource release];
 	_lastAsyncSource = [source retain];
+	[_lastAsyncOptions release];
+	_lastAsyncOptions = [options retain];
 	if (handler != nil)
 		handler(source, nil);
 }
@@ -90,13 +98,24 @@ typedef BOOL (*ProbeFn)(id, long);
 - (NSString *)lastAsyncSource {
 	return _lastAsyncSource;
 }
+
+- (id)lastSyncOptions {
+	return _lastSyncOptions;
+}
+
+- (id)lastAsyncOptions {
+	return _lastAsyncOptions;
+}
 @end
 
 @interface MockLegacyCompileOptions : NSObject {
 	BOOL _fastMath;
+	unsigned long _languageVersion;
 }
 - (BOOL)fastMathEnabled;
 - (void)setFastMathEnabled:(BOOL)enabled;
+- (unsigned long)languageVersion;
+- (void)setLanguageVersion:(unsigned long)ver;
 @end
 
 @implementation MockLegacyCompileOptions
@@ -106,13 +125,21 @@ typedef BOOL (*ProbeFn)(id, long);
 - (void)setFastMathEnabled:(BOOL)enabled {
 	_fastMath = enabled;
 }
+- (unsigned long)languageVersion {
+	return _languageVersion;
+}
+- (void)setLanguageVersion:(unsigned long)ver {
+	_languageVersion = ver;
+}
 @end
 
-@interface MockNativeCompileOptions : NSObject {
+@interface MockNativeCompileOptions : NSObject <NSCopying> {
 	BOOL _fastMath;
 	long _mathMode;
 	long _fpFuncs;
 	BOOL _enableLogging;
+	unsigned long _languageVersion;
+	unsigned long _maxTotalThreads;
 	TestMTLSize _requiredThreads;
 }
 - (BOOL)fastMathEnabled;
@@ -123,11 +150,26 @@ typedef BOOL (*ProbeFn)(id, long);
 - (void)setMathFloatingPointFunctions:(long)funcs;
 - (BOOL)enableLogging;
 - (void)setEnableLogging:(BOOL)enabled;
+- (unsigned long)languageVersion;
+- (void)setLanguageVersion:(unsigned long)ver;
+- (unsigned long)maxTotalThreadsPerThreadgroup;
+- (void)setMaxTotalThreadsPerThreadgroup:(unsigned long)n;
 - (TestMTLSize)requiredThreadsPerThreadgroup;
 - (void)setRequiredThreadsPerThreadgroup:(TestMTLSize)sz;
 @end
 
 @implementation MockNativeCompileOptions
+- (id)copyWithZone:(NSZone *)zone {
+	MockNativeCompileOptions *c = [[[self class] allocWithZone:zone] init];
+	c->_fastMath = _fastMath;
+	c->_mathMode = _mathMode;
+	c->_fpFuncs = _fpFuncs;
+	c->_enableLogging = _enableLogging;
+	c->_languageVersion = _languageVersion;
+	c->_maxTotalThreads = _maxTotalThreads;
+	c->_requiredThreads = _requiredThreads;
+	return c;
+}
 - (BOOL)fastMathEnabled { return _fastMath; }
 - (void)setFastMathEnabled:(BOOL)enabled { _fastMath = enabled; }
 - (long)mathMode { return _mathMode; }
@@ -136,6 +178,10 @@ typedef BOOL (*ProbeFn)(id, long);
 - (void)setMathFloatingPointFunctions:(long)funcs { _fpFuncs = funcs; }
 - (BOOL)enableLogging { return _enableLogging; }
 - (void)setEnableLogging:(BOOL)enabled { _enableLogging = enabled; }
+- (unsigned long)languageVersion { return _languageVersion; }
+- (void)setLanguageVersion:(unsigned long)ver { _languageVersion = ver; }
+- (unsigned long)maxTotalThreadsPerThreadgroup { return _maxTotalThreads; }
+- (void)setMaxTotalThreadsPerThreadgroup:(unsigned long)n { _maxTotalThreads = n; }
 - (TestMTLSize)requiredThreadsPerThreadgroup { return _requiredThreads; }
 - (void)setRequiredThreadsPerThreadgroup:(TestMTLSize)sz { _requiredThreads = sz; }
 @end
@@ -412,7 +458,11 @@ int main(int argc, char **argv) {
 
 	TestMTLSize req_in = { 64, 4, 1 };
 	((void (*)(id, SEL, TestMTLSize))objc_msgSend)(legacy, sel_set_req, req_in);
+#if defined(__x86_64__)
 	TestMTLSize req_out = ((TestMTLSize (*)(id, SEL))objc_msgSend_stret)(legacy, sel_get_req);
+#else
+	TestMTLSize req_out = ((TestMTLSize (*)(id, SEL))objc_msgSend)(legacy, sel_get_req);
+#endif
 	assert(req_out.width == 0 && req_out.height == 0 && req_out.depth == 0);
 
 	// Native macOS 15+ compile options class must keep its original methods intact.
@@ -420,6 +470,8 @@ int main(int argc, char **argv) {
 	[native_opts setMathMode:1L];
 	[native_opts setMathFloatingPointFunctions:1L];
 	[native_opts setEnableLogging:YES];
+	[native_opts setLanguageVersion:0x30002UL]; // MTLLanguageVersion3_2
+	[native_opts setMaxTotalThreadsPerThreadgroup:64UL];
 	TestMTLSize native_sz = { 32, 8, 2 };
 	[native_opts setRequiredThreadsPerThreadgroup:native_sz];
 	assert([native_opts mathMode] == 1L);
@@ -427,6 +479,71 @@ int main(int argc, char **argv) {
 	assert([native_opts enableLogging] == YES);
 	TestMTLSize native_out = [native_opts requiredThreadsPerThreadgroup];
 	assert(native_out.width == 32 && native_out.height == 8 && native_out.depth == 2);
+
+	// 8b. Compile-options sanitization on Mac1 devices (clamps MSL > 3.1 to 3.1, clears
+	// maxTotalThreadsPerThreadgroup and requiredThreadsPerThreadgroup on copy without mutating caller).
+	{
+		id res_i = [dev_intel newLibraryWithSource:plain_shader options:native_opts error:&err];
+		assert(res_i == plain_shader);
+		MockNativeCompileOptions *seen_opts = [dev_intel lastSyncOptions];
+		assert(seen_opts != native_opts);
+		assert([seen_opts languageVersion] == 0x30001UL);
+		assert([seen_opts maxTotalThreadsPerThreadgroup] == 0UL);
+		TestMTLSize seen_req = [seen_opts requiredThreadsPerThreadgroup];
+		assert(seen_req.width == 0 && seen_req.height == 0 && seen_req.depth == 0);
+		// Caller options must remain unmutated.
+		assert([native_opts languageVersion] == 0x30002UL);
+		assert([native_opts maxTotalThreadsPerThreadgroup] == 64UL);
+		TestMTLSize orig_req = [native_opts requiredThreadsPerThreadgroup];
+		assert(orig_req.width == 32 && orig_req.height == 8 && orig_req.depth == 2);
+		[res_i release];
+
+		// Async path & Kepler Mac1 device must also sanitize without mutating caller options.
+		__block BOOL async_opts_called = NO;
+		[dev_kepler newLibraryWithSource:plain_shader options:native_opts completionHandler:^(id lib, NSError *aerr) {
+			assert(lib == plain_shader && aerr == nil);
+			async_opts_called = YES;
+		}];
+		assert(async_opts_called == YES);
+		MockNativeCompileOptions *seen_kepler_async = [dev_kepler lastAsyncOptions];
+		assert(seen_kepler_async != native_opts);
+		assert([seen_kepler_async languageVersion] == 0x30001UL);
+		assert([seen_kepler_async maxTotalThreadsPerThreadgroup] == 0UL);
+		TestMTLSize seen_kreq = [seen_kepler_async requiredThreadsPerThreadgroup];
+		assert(seen_kreq.width == 0 && seen_kreq.height == 0 && seen_kreq.depth == 0);
+
+		// Individual field sanitization (requiredThreadsPerThreadgroup only).
+		MockNativeCompileOptions *req_only = [[MockNativeCompileOptions alloc] init];
+		[req_only setLanguageVersion:0x30001UL];
+		[req_only setRequiredThreadsPerThreadgroup:(TestMTLSize){ 8, 8, 1 }];
+		id res_req = [dev_intel newLibraryWithSource:plain_shader options:req_only error:&err];
+		MockNativeCompileOptions *seen_req_only = [dev_intel lastSyncOptions];
+		assert(seen_req_only != req_only);
+		TestMTLSize ro_after = [seen_req_only requiredThreadsPerThreadgroup];
+		assert(ro_after.width == 0 && ro_after.height == 0 && ro_after.depth == 0);
+		assert([req_only requiredThreadsPerThreadgroup].width == 8);
+		[res_req release];
+		[req_only release];
+
+		// Non-NSCopying options (inherits -[NSObject copy] without copyWithZone:) must not crash.
+		[legacy setLanguageVersion:0x30002UL];
+		id res_noncopy = [dev_intel newLibraryWithSource:plain_shader options:legacy error:&err];
+		assert([dev_intel lastSyncOptions] == legacy);
+		[res_noncopy release];
+
+		// Fast path: already-valid options pass exact pointer through.
+		MockNativeCompileOptions *ok_opts = [[MockNativeCompileOptions alloc] init];
+		[ok_opts setLanguageVersion:0x30001UL];
+		id res_ok = [dev_intel newLibraryWithSource:plain_shader options:ok_opts error:&err];
+		assert([dev_intel lastSyncOptions] == ok_opts);
+		[res_ok release];
+		[ok_opts release];
+
+		// Native Mac2 device must NOT have options sanitized.
+		id res_amd = [dev_amd newLibraryWithSource:plain_shader options:native_opts error:&err];
+		assert([dev_amd lastSyncOptions] == native_opts);
+		[res_amd release];
+	}
 
 	// 9. Hot-path cache stability under multi-threaded concurrency and dyld image unloads.
 	ThreadProbeArgs worker_args = {

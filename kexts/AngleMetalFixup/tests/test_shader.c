@@ -54,14 +54,15 @@ static void test_angle_vertex_shader_unpack_rewrite(void) {
 	assert(applied == ANGLE_SHADER_REWRITE_UNPACK_4X8);
 	assert(strstr(rewritten, "metal::unpack_snorm4x8_to_float") == NULL);
 	assert(strstr(rewritten, "metal::unpack_unorm4x8_to_float") == NULL);
-	assert(strstr(rewritten, "static inline metal::float4 _amf_unpack_snorm4x8_to_float(uint x)") != NULL);
-	assert(strstr(rewritten, "static inline metal::float4 _amf_unpack_unorm4x8_to_float(uint x)") != NULL);
+	assert(strstr(rewritten, "inline metal::float4 _amf_unpack_snorm4x8_to_float(uint x)") != NULL);
+	assert(strstr(rewritten, "inline metal::float4 _amf_unpack_unorm4x8_to_float(uint x)") != NULL);
+	assert(strstr(rewritten, "static inline") == NULL);
 	assert(strstr(rewritten, "p.y *= _amf_unpack_snorm4x8_to_float(u.ANGLE_flipXY).w;") != NULL);
 	assert(strstr(rewritten, "p *= _amf_unpack_unorm4x8_to_float(u.color);") != NULL);
 
 	// Helper must be placed after #include <metal_stdlib> and before vertex function.
 	const char *p_inc = strstr(rewritten, "#include <metal_stdlib>");
-	const char *p_helper = strstr(rewritten, "static inline metal::float4 _amf_unpack_snorm4x8_to_float");
+	const char *p_helper = strstr(rewritten, "inline metal::float4 _amf_unpack_snorm4x8_to_float");
 	const char *p_vert = strstr(rewritten, "vertex metal::float4 main0");
 	assert(p_inc != NULL && p_helper != NULL && p_vert != NULL);
 	assert(p_inc < p_helper && p_helper < p_vert);
@@ -76,13 +77,13 @@ static void test_angle_vertex_shader_unpack_rewrite(void) {
 
 	free(rewritten);
 
-	// Snorm-only shaders must emit only _amf_unpack_snorm4x8_to_float (avoid -Wunused-function).
+	// Snorm-only shaders must emit only _amf_unpack_snorm4x8_to_float.
 	const char *snorm_only =
 		"#include <metal_stdlib>\n"
 		"vertex metal::float4 v(constant uint &u [[buffer(0)]]) { return metal::unpack_snorm4x8_to_float(u); }\n";
 	char *r_snorm = angle_rewrite_metal_shader_source(snorm_only, ANGLE_SHADER_REWRITE_UNPACK_4X8, &out_len, &applied);
 	assert(r_snorm != NULL);
-	assert(strstr(r_snorm, "static inline metal::float4 _amf_unpack_snorm4x8_to_float(uint x)") != NULL);
+	assert(strstr(r_snorm, "inline metal::float4 _amf_unpack_snorm4x8_to_float(uint x)") != NULL);
 	assert(strstr(r_snorm, "_amf_unpack_unorm4x8_to_float") == NULL);
 	free(r_snorm);
 
@@ -92,7 +93,7 @@ static void test_angle_vertex_shader_unpack_rewrite(void) {
 		"vertex metal::float4 v(constant uint &u [[buffer(0)]]) { return metal::unpack_unorm4x8_to_float(u); }\n";
 	char *r_unorm = angle_rewrite_metal_shader_source(unorm_only, ANGLE_SHADER_REWRITE_UNPACK_4X8, &out_len, &applied);
 	assert(r_unorm != NULL);
-	assert(strstr(r_unorm, "static inline metal::float4 _amf_unpack_unorm4x8_to_float(uint x)") != NULL);
+	assert(strstr(r_unorm, "inline metal::float4 _amf_unpack_unorm4x8_to_float(uint x)") != NULL);
 	assert(strstr(r_unorm, "_amf_unpack_snorm4x8_to_float") == NULL);
 	free(r_unorm);
 }
@@ -198,6 +199,17 @@ static void test_strip_max_total_threads_attribute(void) {
 	assert(r5 != NULL);
 	assert(strstr(r5, "kernel void cmain3() {}") != NULL);
 	free(r5);
+
+	// Sibling attributes containing quoted commas must remain intact.
+	const char *quoted_comma =
+		"#include <metal_stdlib>\n"
+		"[[max_total_threads_per_threadgroup(64), user(\"a,b\")]]\n"
+		"kernel void cmain4() {}\n";
+	char *r6 = angle_rewrite_metal_shader_source(quoted_comma, ANGLE_SHADER_REWRITE_STRIP_MAX_THREADS, &out_len, &applied);
+	assert(r6 != NULL);
+	assert(strstr(r6, "[[user(\"a,b\")]]") != NULL);
+	assert(strstr(r6, "max_total_threads_per_threadgroup") == NULL);
+	free(r6);
 }
 
 static void test_bitwise_unpack_math_exactness(void) {

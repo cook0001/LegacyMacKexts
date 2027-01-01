@@ -17,14 +17,14 @@ static const char kSnormHelperSentinel[] = "_amf_unpack_snorm4x8_to_float";
 static const char kUnormHelperSentinel[] = "_amf_unpack_unorm4x8_to_float";
 
 static const char kSnormHelper[] =
-	"static inline metal::float4 _amf_unpack_snorm4x8_to_float(uint x) {\n"
+	"inline metal::float4 _amf_unpack_snorm4x8_to_float(uint x) {\n"
 	"  metal::uint4 u = metal::uint4(x & 0xffu, (x >> 8u) & 0xffu, (x >> 16u) & 0xffu, x >> 24u);\n"
 	"  metal::int4 b = metal::int4(u) - metal::int4((u & 0x80u) << 1u);\n"
 	"  return metal::max(metal::float4(b) / 127.0f, -1.0f);\n"
 	"}\n";
 
 static const char kUnormHelper[] =
-	"static inline metal::float4 _amf_unpack_unorm4x8_to_float(uint x) {\n"
+	"inline metal::float4 _amf_unpack_unorm4x8_to_float(uint x) {\n"
 	"  metal::uint4 u = metal::uint4(x & 0xffu, (x >> 8u) & 0xffu, (x >> 16u) & 0xffu, x >> 24u);\n"
 	"  return metal::float4(u) / 255.0f;\n"
 	"}\n";
@@ -258,6 +258,20 @@ static bool try_strip_max_threads_block(
 		int depth = 0;
 		size_t item_start = cur;
 		while (cur <= close_idx) {
+			if (cur < close_idx) {
+				if (cur + 1 < close_idx && s[cur] == '/' && s[cur + 1] == '/') {
+					cur = skip_line_comment(s, close_idx, cur);
+					continue;
+				}
+				if (cur + 1 < close_idx && s[cur] == '/' && s[cur + 1] == '*') {
+					cur = skip_block_comment(s, close_idx, cur);
+					continue;
+				}
+				if (s[cur] == '"' || s[cur] == '\'') {
+					cur = skip_quoted(s, close_idx, cur, s[cur]);
+					continue;
+				}
+			}
 			bool at_sep = false;
 			if (cur == close_idx) {
 				at_sep = true;
@@ -287,6 +301,20 @@ static bool try_strip_max_threads_block(
 	size_t item_start = cur;
 	size_t kept = 0;
 	while (cur <= close_idx) {
+		if (cur < close_idx) {
+			if (cur + 1 < close_idx && s[cur] == '/' && s[cur + 1] == '/') {
+				cur = skip_line_comment(s, close_idx, cur);
+				continue;
+			}
+			if (cur + 1 < close_idx && s[cur] == '/' && s[cur + 1] == '*') {
+				cur = skip_block_comment(s, close_idx, cur);
+				continue;
+			}
+			if (s[cur] == '"' || s[cur] == '\'') {
+				cur = skip_quoted(s, close_idx, cur, s[cur]);
+				continue;
+			}
+		}
 		bool at_sep = false;
 		if (cur == close_idx) {
 			at_sep = true;
