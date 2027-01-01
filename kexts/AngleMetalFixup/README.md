@@ -11,7 +11,7 @@ This project replaces in-memory `cs_validate_page` machine-code caves with three
    - No-ops immediately outside matched browser renderer/GPU processes (`WindowServer`, `Safari` UI, `Google Chrome` main process, and system daemons are untouched).
    - Sets default `ANGLE_FEATURE_OVERRIDES_DISABLED` with `overwrite = 0` so user environment overrides take precedence, without forcing `ANGLE_FEATURE_OVERRIDES_ENABLED`.
    - Swizzles `-[_MTLDevice supportsFamily:]` per device instance so dual-GPU hosts never race or interfere with native `MTLGPUFamilyMac2` GPUs, and classifies the caller image of `__builtin_return_address(0)` (cached per call site in a lock-free table invalidated on dyld image removal) so only ANGLE/WebCore/Chromium/QtWebEngine caller images observe `MTLGPUFamilyMac2` (excluding Apple system frameworks, `WebGPU.framework`, and Firefox `XUL`).
-   - Swizzles `-[_MTLDevice newLibraryWithSource:options:error:]` and `-[_MTLDevice newLibraryWithSource:options:completionHandler:]` via a pure-C11 MSL rewriter (`common/angle_shader.{h,c}`) for non-native-Mac2 Mac1 devices only: replaces `unpack_snorm4x8_to_float` / `unpack_unorm4x8_to_float` with bitwise helpers on Intel Mac1 (`libIGIL-Metal.dylib`) to fix Haswell blank WebGL vertex-shader draws, and strips `[[max_total_threads_per_threadgroup(N)]]` attributes rejected by Monterey `GPUCompiler` `3802` on Intel Mac1 and Kepler (leaving native `MTLGPUFamilyMac2` GPUs and unrelated shaders untouched).
+   - Swizzles `-[_MTLDevice newLibraryWithSource:options:error:]` and `-[_MTLDevice newLibraryWithSource:options:completionHandler:]` via a pure-C11 MSL rewriter (`common/angle_shader.{h,c}`) for non-native-Mac2 Mac1 devices only: replaces `unpack_snorm4x8_to_float` / `unpack_unorm4x8_to_float` with bitwise helpers on Intel Mac1 (`libIGIL-Metal.dylib`) to fix Haswell blank WebGL vertex-shader draws, strips `[[max_total_threads_per_threadgroup(N)]]` attributes rejected by Monterey `GPUCompiler` `3802` on Intel Mac1 and Kepler, and sanitizes 3802-incompatible `MTLCompileOptions` on a non-mutated copy (clamping `languageVersion > 3.1` to `3.1` and clearing `maxTotalThreadsPerThreadgroup` / `requiredThreadsPerThreadgroup` on Mac1 devices while leaving native `MTLGPUFamilyMac2` GPUs untouched).
    - Adds fallback `MTLCompileOptionsInternal` macOS 13–15 properties (`mathMode`, `mathFloatingPointFunctions`, `optimizationLevel`, `maxTotalThreadsPerThreadgroup`, `enableLogging`, `allowReferencingUndefinedSymbols`, `compileSymbolVisibility`, and `requiredThreadsPerThreadgroup`) with ABI-exact x86_64 encodings only when absent (for legacy `12.5` / `13.2.1` `MetalOld.dylib` on macOS 14–15+).
 3. `angle-metal-link` (`tools/`): Mach-O CLI utility that attaches, removes, or inspects an `LC_LOAD_WEAK_DYLIB` entry in existing Mach-O header slack without shifting segments, sections, or offsets, then atomically re-signs the binary ad-hoc with `codesign`.
 
@@ -26,6 +26,28 @@ Kernel boot arguments (`AngleMetalFixup.kext`):
 Userspace environment variables (`libAngleMetalCompat.dylib`):
 - `ANGLE_METAL_COMPAT_DISABLE=1`: skip constructor setup.
 - `ANGLE_METAL_COMPAT_DEBUG=1`: log milestone `supportsFamily:Mac2` allow/deny and shader rewrite decisions to `stderr`.
+
+## Installing and Testing (Prebuilt Release / RC)
+
+1. Download `AngleMetalFixup-<version>-Release.zip` (or `-Debug.zip` with `-angledbg` / `-liludbgall`) and `SHA256SUMS.txt` from the GitHub release page, then verify the checksum:
+
+```sh
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+2. Unzip the archive and test the kernel extension on a spare USB EFI (or your OpenCore ESP):
+   - Copy `AngleMetalFixup.kext` into `EFI/OC/Kexts/`.
+   - If upgrading an existing `AngleMetalFixup.kext`, replacing the bundle in place requires no `config.plist` changes. Otherwise add a `Kernel -> Add` entry after `Lilu.kext` (`BundlePath = AngleMetalFixup.kext`, `ExecutablePath = Contents/MacOS/AngleMetalFixup`, `PlistPath = Contents/Info.plist`, `MinKernel = 21.0.0`, `Enabled = true`) and validate with `ocvalidate`.
+3. Boot macOS and verify the kext is loaded and gated cleanly:
+
+```sh
+kextstat | grep -iE 'Lilu|AngleMetalFixup'
+log show --last 5m --predicate 'eventMessage CONTAINS "AngleMetalFixup"' --style compact
+```
+
+4. Verify browser ANGLE Metal rendering:
+   - Open Chrome (`chrome://gpu`) or Safari WebGL and confirm the Metal renderer is active on your Intel Mac1 / NVIDIA Kepler GPU, then test WebGL and WebGPU workloads.
+   - Note on `libAngleMetalCompat.dylib`: standalone RC archives ship `libAngleMetalCompat.dylib` ad-hoc signed (`codesign -s -`). For system-wide driver loading on a sealed root volume with AMFI and Library Validation enabled (`CoreTrustAnchor`), `libAngleMetalCompat.dylib` must be signed under `PatchCraft Software Signing` via `PatcherSupportPkg`; ad-hoc builds can still be tested directly with `DYLD_INSERT_LIBRARIES` against unhardened test binaries or on hosts with Library Validation disabled.
 
 ## Building and Testing
 

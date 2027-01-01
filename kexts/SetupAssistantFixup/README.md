@@ -18,6 +18,21 @@ When `MTLCreateSystemDefaultDevice()` returns `nil` (pre-patch OTA upgrades, cle
 
 Once any Metal `IOAccelerator` driver is loaded (native Metal GPUs or patched legacy Metal Macs), the kext stays dormant with zero file reads and zero binary patching.
 
+## Installing and Testing (Prebuilt Release / RC)
+
+1. Download `SetupAssistantFixup-<version>-Release.zip` (or `-Debug.zip` with `-safdbg` / `-liludbgall`) and `SHA256SUMS.txt` from the GitHub release page, then verify the checksum:
+
+```sh
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+2. Unzip and add `SetupAssistantFixup.kext` to a test OpenCore EFI (spare FAT32 USB drive recommended):
+   - Copy `SetupAssistantFixup.kext` into `EFI/OC/Kexts/`.
+   - Add a `Kernel -> Add` entry after `Lilu.kext` in `EFI/OC/config.plist` (`BundlePath = SetupAssistantFixup.kext`, `ExecutablePath = Contents/MacOS/SetupAssistantFixup`, `PlistPath = Contents/Info.plist`, `MinKernel = 25.0.0`, `Enabled = true`) and run `ocvalidate`.
+3. Boot macOS 26 (Tahoe) and check IORegistry status:
+   - On a non-Metal Mac or before installing Metal root patches (zero Metal `IOAccelerator` instances), verify Setup Assistant skips the stalled Hello/Welcome bookends cleanly and inspect `ioreg -rn SetupAssistantFixup -d 1`.
+   - On a Metal-capable or already root-patched Mac, verify the kext remains dormant (`metal-accelerators > 0`, zero patching) unless explicitly exercised with `-safforce`.
+
 ## Boot Arguments
 
 - `-safoff` (or `-liluoff`): Disable `SetupAssistantFixup`.

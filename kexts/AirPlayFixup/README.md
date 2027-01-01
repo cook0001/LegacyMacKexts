@@ -19,6 +19,23 @@ Patching that blocklist in memory via `_cs_validate_page` (as `FeatureUnlock.kex
 
 Every other process sees the real hardware `hw.model`, native SMBIOS, and native T1 `DataHub` / Touch ID state untouched. On already-supported models, or on Apple T2 Macs (`bridge-model` present in IODeviceTree) unless `-airplay-allow-t2` is set, the kext stays dormant without installing a sysctl hook.
 
+## Installing and Testing (Prebuilt Release / RC)
+
+1. Download `AirPlayFixup-<version>-Release.zip` (or `-Debug.zip` with `-airplaydbg` / `-liludbgall`) and `SHA256SUMS.txt` from the GitHub release page, then verify the checksum:
+
+```sh
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+2. Unzip and install `AirPlayFixup.kext` on a test OpenCore EFI (spare FAT32 USB drive recommended):
+   - Copy `AirPlayFixup.kext` into `EFI/OC/Kexts/`.
+   - Add a `Kernel -> Add` entry after `Lilu.kext` in `EFI/OC/config.plist` (`BundlePath = AirPlayFixup.kext`, `ExecutablePath = Contents/MacOS/AirPlayFixup`, `PlistPath = Contents/Info.plist`, `MinKernel = 21.0.0`, `Enabled = true`) and validate with `ocvalidate`.
+   - Disable `FeatureUnlock.kext` (or boot with `-disable_airplay` / without FeatureUnlock's AirPlay patch) so you are testing `AirPlayFixup`'s `hw.model` sysctl hook without `dyld_shared_cache` patching.
+3. Boot macOS and verify:
+   - Check `ioreg -rn AirPlayFixup -d 1` confirms `status=active` and `hook-active=Yes` on blocklisted non-T2 Macs (and `dormant` on already-supported models or T2 Macs unless `-airplay-allow-t2` is passed).
+   - Confirm `sysctl hw.model` in Terminal still returns your real hardware model (and Touch ID / T1 stays intact on T1 MacBook Pros).
+   - Enable **AirPlay Receiver** in System Settings -> General -> AirDrop & Handoff, stream audio/video from an iPhone/iPad/Mac, and observe stability under memory pressure (no `ControlCenter` `SIGBUS` crashes).
+
 ## Boot Arguments
 
 - `-airplayoff` (or `-liluoff`): Disable `AirPlayFixup`.
