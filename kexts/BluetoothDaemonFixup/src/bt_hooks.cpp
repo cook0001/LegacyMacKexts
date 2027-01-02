@@ -7,6 +7,7 @@
 #include <Headers/kern_util.hpp>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOService.h>
+#include <kern/thread_call.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <mach/vm_types.h>
@@ -27,6 +28,7 @@ constexpr size_t kMaxTrackedUsbDevices = 32;
 
 Config activeConfig { true, true, kDefaultRetryDelayMs, false, false, false };
 TelemetryCallback telemetryCallback = nullptr;
+thread_call_t telemetryCall = nullptr;
 
 IOLock *usbLock = nullptr;
 IOService *trackedUsbBtDevices[kMaxTrackedUsbDevices] {};
@@ -115,6 +117,17 @@ void notifyTelemetry() {
 	TelemetryCallback cb = __atomic_load_n(&telemetryCallback, __ATOMIC_ACQUIRE);
 	if (cb != nullptr)
 		cb();
+}
+
+void onTelemetryThreadCall(thread_call_param_t, thread_call_param_t) {
+	notifyTelemetry();
+}
+
+void scheduleTelemetryAsync() {
+	thread_call_t call = __atomic_load_n(&telemetryCall, __ATOMIC_ACQUIRE);
+	if (call != nullptr) {
+		thread_call_enter(call);
+	}
 }
 
 bool onUsbDevicePublished(void *, void *, IOService *service, IONotifier *) {
@@ -376,6 +389,9 @@ void maybePatchBluetoothdRange(vnode_t vp, uint64_t offset, const void *data, si
 		SYSLOG("btdfx", "skipped bluetoothd patch due to expected-bytes mismatch at range %#llx+%#zx",
 		       static_cast<unsigned long long>(offset), size);
 	}
+	if (res.appliedAdvRetry || res.appliedUsbExit || res.expectedMismatch) {
+		scheduleTelemetryAsync();
+	}
 }
 
 void wrapCsValidatePage(vnode_t vp, memory_object_t pager, memory_object_offset_t offset,
@@ -485,6 +501,16 @@ bool installHooks(KernelPatcher &patcher, HookDiagnostics *outDiag) {
 		if (resolveLock == nullptr) {
 			diag.status = "failed:lock";
 			return finish(false);
+		}
+	}
+
+	if (__atomic_load_n(&telemetryCall, __ATOMIC_ACQUIRE) == nullptr) {
+		thread_call_t call = thread_call_allocate_with_options(
+			onTelemetryThreadCall, nullptr,
+			THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE
+		);
+		if (call != nullptr) {
+			__atomic_store_n(&telemetryCall, call, __ATOMIC_RELEASE);
 		}
 	}
 
